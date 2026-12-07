@@ -5,10 +5,8 @@ import type { Category, IconType, LauncherApp } from '../types';
 import { AppIcon } from './AppIcon';
 
 interface AppModalProps {
-  uid: string;
   hasVaultKeyphrase: boolean;
   defaultHidden?: boolean;
-  nextSortOrder?: number;
   app: LauncherApp | null;
   categories: Category[];
   defaultCategoryId?: string | null;
@@ -36,10 +34,8 @@ function normalizeUrlInput(raw: string): string {
 }
 
 export function AppModal({
-  uid,
   hasVaultKeyphrase,
   defaultHidden = false,
-  nextSortOrder = 0,
   app,
   categories,
   defaultCategoryId = null,
@@ -158,7 +154,7 @@ export function AppModal({
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     try {
-      const { category } = await api.createCategory(uid, trimmed, categories);
+      const { category } = await api.createCategory(trimmed);
       onCategoryCreated(category);
       setCategoryId(category.id);
       setNewCategoryName('');
@@ -202,7 +198,7 @@ export function AppModal({
     setSaving(true);
     try {
       if (isHidden && !hasVaultKeyphrase) {
-        await api.setVaultKeyphrase(uid, inlineKeyphrase.trim());
+        await api.setVaultKeyphrase(inlineKeyphrase.trim());
         onVaultKeyphraseConfigured?.();
       }
 
@@ -219,13 +215,10 @@ export function AppModal({
       };
 
       if (app) {
-        const { app: updated } = await api.updateApp(uid, app, payload);
+        const { app: updated } = await api.updateApp(app.id, payload);
         onSaved(updated, false);
       } else {
-        const { app: created } = await api.createApp(uid, {
-          ...payload,
-          nextSortOrder,
-        });
+        const { app: created } = await api.createApp(payload);
         onSaved(created, true);
       }
       onClose();
@@ -240,7 +233,7 @@ export function AppModal({
     if (!app) return;
     setDeleting(true);
     try {
-      await api.deleteApp(uid, app);
+      await api.deleteApp(app.id);
       onDeleted(app.id);
       onClose();
     } catch (err) {

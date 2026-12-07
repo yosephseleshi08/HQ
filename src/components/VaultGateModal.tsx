@@ -4,14 +4,12 @@ import { api, ApiError } from '../lib/api';
 import type { LauncherApp } from '../types';
 
 interface VaultGateModalProps {
-  uid: string;
   phrase: string;
   onClose: () => void;
   onUnlocked: (hiddenApps: LauncherApp[]) => void;
 }
 
 export function VaultGateModal({
-  uid,
   phrase,
   onClose,
   onUnlocked,
@@ -39,7 +37,7 @@ export function VaultGateModal({
     setError(null);
     setUnlocking(true);
     try {
-      const result = await api.unlockVault(uid, phrase, password);
+      const result = await api.unlockVault(phrase, password);
       setPassword('');
       onUnlocked(result.apps);
     } catch (err) {
