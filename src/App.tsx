@@ -15,8 +15,6 @@ import { SettingsModal } from './components/SettingsModal';
 import { api, ApiError } from './lib/api';
 import type { Category, LauncherApp, LauncherSettings } from './types';
 
-type FilterMode = 'all' | 'pinned' | string;
-
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [initialized, setInitialized] = useState(true);
@@ -35,7 +33,6 @@ export default function App() {
   const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeFilter, setActiveFilter] = useState<FilterMode>('all');
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingApp, setEditingApp] = useState<LauncherApp | null>(null);
@@ -261,15 +258,6 @@ export default function App() {
 
   const filteredApps = useMemo(() => {
     return apps.filter((app) => {
-      if (activeFilter === 'pinned' && !app.isPinned) return false;
-      if (
-        activeFilter !== 'all' &&
-        activeFilter !== 'pinned' &&
-        app.categoryId !== activeFilter
-      ) {
-        return false;
-      }
-
       if (!normalizedQuery) return true;
 
       const catName = app.categoryId ? categoryNameMap.get(app.categoryId) || '' : '';
@@ -280,17 +268,37 @@ export default function App() {
         catName.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [apps, activeFilter, normalizedQuery, categoryNameMap]);
+  }, [apps, normalizedQuery, categoryNameMap]);
+
+  const categorySections = useMemo(() => {
+    const sections: Array<{ id: string; title: string; items: LauncherApp[] }> = [];
+    const knownCategoryIds = new Set(categories.map((c) => c.id));
+
+    for (const cat of categories) {
+      const items = filteredApps.filter((app) => app.categoryId === cat.id);
+      if (items.length > 0) {
+        sections.push({ id: cat.id, title: cat.name, items });
+      }
+    }
+
+    const uncategorized = filteredApps.filter(
+      (app) => !app.categoryId || !knownCategoryIds.has(app.categoryId)
+    );
+    if (uncategorized.length > 0) {
+      sections.push({ id: 'uncategorized', title: 'Other Applications', items: uncategorized });
+    }
+
+    return sections;
+  }, [categories, filteredApps]);
 
   const pinnedApps = useMemo(
     () => apps.filter((app) => app.isPinned),
     [apps]
   );
 
-  const showPinnedRow =
-    activeFilter === 'all' && !normalizedQuery && pinnedApps.length > 0;
+  const showPinnedRow = !normalizedQuery && pinnedApps.length > 0;
 
-  const reorderEnabled = !normalizedQuery && activeFilter === 'all';
+  const reorderEnabled = !normalizedQuery;
 
   async function handleTogglePin(app: LauncherApp) {
     if (!token) return;
@@ -338,13 +346,41 @@ export default function App() {
     const toIndex = currentOrder.findIndex((a) => a.id === targetId);
     if (fromIndex === -1 || toIndex === -1) return;
 
+    const targetCategoryId = currentOrder[toIndex].categoryId;
     const [moved] = currentOrder.splice(fromIndex, 1);
-    currentOrder.splice(toIndex, 0, moved);
+    const categoryChanged = moved.categoryId !== targetCategoryId;
+
+    const updatedMoved: LauncherApp = categoryChanged
+      ? {
+          ...moved,
+          categoryId: targetCategoryId,
+          requirePassword:
+            moved.requirePassword ||
+            Boolean(
+              targetCategoryId &&
+                categoryNameMap.get(targetCategoryId)?.trim().toLowerCase() === 'agency'
+            ),
+        }
+      : moved;
+
+    currentOrder.splice(toIndex, 0, updatedMoved);
 
     const reindexed = currentOrder.map((item, index) => ({ ...item, sortOrder: index }));
     setApps(reindexed);
 
     try {
+      if (categoryChanged) {
+        await api.updateApp(token, updatedMoved.id, {
+          name: updatedMoved.name,
+          url: updatedMoved.url,
+          iconType: updatedMoved.iconType,
+          iconValue: updatedMoved.iconValue,
+          categoryId: targetCategoryId,
+          description: updatedMoved.description,
+          isPinned: updatedMoved.isPinned,
+          requirePassword: updatedMoved.requirePassword,
+        });
+      }
       await api.reorderApps(
         token,
         reindexed.map((a) => a.id)
@@ -399,7 +435,6 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setActiveFilter('all');
               setSearchQuery('');
             }}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--rhq-accent)] rounded-lg"
@@ -487,56 +522,7 @@ export default function App() {
       </header>
 
       {/* Main Launcher Workspace */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Category Navigation */}
-        <nav aria-label="Application categories" className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setActiveFilter('all')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeFilter === 'all'
-                ? 'bg-[var(--rhq-surface-elevated)] text-[var(--rhq-text)] border border-[var(--rhq-border-hover)]'
-                : 'text-[var(--rhq-text-secondary)] hover:text-[var(--rhq-text)] border border-transparent'
-            }`}
-          >
-            All <span className="ml-1 font-mono-tabular text-[var(--rhq-text-muted)]">{apps.length}</span>
-          </button>
-
-          {pinnedApps.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveFilter('pinned')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeFilter === 'pinned'
-                  ? 'bg-[var(--rhq-surface-elevated)] text-[var(--rhq-text)] border border-[var(--rhq-border-hover)]'
-                  : 'text-[var(--rhq-text-secondary)] hover:text-[var(--rhq-text)] border border-transparent'
-              }`}
-            >
-              Pinned <span className="ml-1 font-mono-tabular text-[var(--rhq-text-muted)]">{pinnedApps.length}</span>
-            </button>
-          )}
-
-          {categories.map((cat) => {
-            const count = apps.filter((a) => a.categoryId === cat.id).length;
-            const active = activeFilter === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setActiveFilter(cat.id)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-[var(--rhq-surface-elevated)] text-[var(--rhq-text)] border border-[var(--rhq-border-hover)]'
-                    : 'text-[var(--rhq-text-secondary)] hover:text-[var(--rhq-text)] border border-transparent'
-                }`}
-              >
-                {cat.name}{' '}
-                <span className="ml-1 font-mono-tabular text-[var(--rhq-text-muted)]">{count}</span>
-              </button>
-            );
-          })}
-        </nav>
-
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-9">
         {loadingDashboard ? (
           <div className={gridClass}>
             {Array.from({ length: 8 }).map((_, i) => (
@@ -554,10 +540,15 @@ export default function App() {
                 <div className="flex items-center justify-between">
                   <h2
                     id="pinned-heading"
-                    className="text-xs font-medium text-[var(--rhq-text-secondary)] tracking-wide"
+                    className="text-xs font-semibold text-[var(--rhq-text-secondary)] tracking-wide"
                   >
                     Pinned · <span className="font-mono-tabular">{pinnedApps.length}</span>
                   </h2>
+                  {reorderEnabled && apps.length > 1 && (
+                    <span className="hidden sm:inline text-xs text-[var(--rhq-text-muted)]">
+                      Drag cards to reorder
+                    </span>
+                  )}
                 </div>
                 <div className={gridClass}>
                   {pinnedApps.map((app) => {
@@ -591,94 +582,102 @@ export default function App() {
               </section>
             )}
 
-            {/* Main Application Grid */}
-            <section aria-labelledby="apps-heading" className="space-y-3.5">
-              <div className="flex items-center justify-between">
-                <h2
-                  id="apps-heading"
-                  className="text-xs font-medium text-[var(--rhq-text-secondary)] tracking-wide"
-                >
-                  {activeFilter === 'all'
-                    ? 'All Applications'
-                    : activeFilter === 'pinned'
-                      ? 'Pinned Applications'
-                      : categoryNameMap.get(activeFilter) || 'Applications'}{' '}
-                  · <span className="font-mono-tabular">{filteredApps.length}</span>
-                </h2>
-                {reorderEnabled && filteredApps.length > 1 && (
-                  <span className="hidden sm:inline text-xs text-[var(--rhq-text-muted)]">
-                    Drag cards to reorder
-                  </span>
-                )}
+            {/* All Applications Divided by Category */}
+            {filteredApps.length === 0 ? (
+              <div className="rounded-xl border border-[var(--rhq-border)] bg-[var(--rhq-surface)] py-14 px-6 text-center space-y-3">
+                <p className="text-sm font-medium text-[var(--rhq-text)]">
+                  {normalizedQuery
+                    ? `No applications matching "${searchQuery.trim()}"`
+                    : 'No applications saved yet'}
+                </p>
+                <p className="text-xs text-[var(--rhq-text-muted)]">
+                  {normalizedQuery
+                    ? 'Try another search term or clear the search box.'
+                    : 'Add any website, agency portal, or web tool to launch it in a new tab.'}
+                </p>
+                <div className="pt-2">
+                  {normalizedQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="px-4 py-2 rounded-lg border border-[var(--rhq-border)] text-xs font-medium hover:border-[var(--rhq-border-hover)] cursor-pointer"
+                    >
+                      Clear search
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsAddModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Application
+                    </button>
+                  )}
+                </div>
               </div>
+            ) : (
+              <div className="space-y-8">
+                {categorySections.map((section, idx) => (
+                  <section
+                    key={section.id}
+                    aria-labelledby={`cat-heading-${section.id}`}
+                    className={`space-y-3.5 ${
+                      showPinnedRow || idx > 0
+                        ? 'pt-7 border-t border-[var(--rhq-border)]'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <h2
+                        id={`cat-heading-${section.id}`}
+                        className="text-xs font-semibold text-[var(--rhq-text-secondary)] tracking-wide"
+                      >
+                        {section.title} ·{' '}
+                        <span className="font-mono-tabular">{section.items.length}</span>
+                      </h2>
+                      {!showPinnedRow && idx === 0 && reorderEnabled && apps.length > 1 && (
+                        <span className="hidden sm:inline text-xs text-[var(--rhq-text-muted)]">
+                          Drag cards to reorder
+                        </span>
+                      )}
+                    </div>
 
-              {filteredApps.length === 0 ? (
-                <div className="rounded-xl border border-[var(--rhq-border)] bg-[var(--rhq-surface)] py-14 px-6 text-center space-y-3">
-                  <p className="text-sm font-medium text-[var(--rhq-text)]">
-                    {normalizedQuery
-                      ? `No applications matching "${searchQuery.trim()}"`
-                      : 'No applications in this view yet'}
-                  </p>
-                  <p className="text-xs text-[var(--rhq-text-muted)]">
-                    {normalizedQuery
-                      ? 'Try another search term or clear the filter.'
-                      : 'Add any website, agency portal, or web tool to launch it in a new tab.'}
-                  </p>
-                  <div className="pt-2">
-                    {normalizedQuery ? (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="px-4 py-2 rounded-lg border border-[var(--rhq-border)] text-xs font-medium hover:border-[var(--rhq-border-hover)] cursor-pointer"
-                      >
-                        Clear search
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setIsAddModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Add Application
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className={gridClass}>
-                  {filteredApps.map((app) => {
-                    const requiresPwd = isAppPasswordProtected(app);
-                    return (
-                      <AppTile
-                        key={app.id}
-                        app={app}
-                        density={settings.gridDensity}
-                        requiresPassword={requiresPwd}
-                        reorderEnabled={reorderEnabled}
-                        isDragging={draggedAppId === app.id}
-                        isDropTarget={dropTargetAppId === app.id}
-                        onProtectedOpen={(selected) =>
-                          setVerifyingApp({ app: selected, purpose: 'open' })
-                        }
-                        onEdit={(selected) => {
-                          if (requiresPwd) {
-                            setVerifyingApp({ app: selected, purpose: 'edit' });
-                          } else {
-                            setEditingApp(selected);
-                          }
-                        }}
-                        onTogglePin={(selected) => void handleTogglePin(selected)}
-                        onDragStart={handleDragStart}
-                        onDragOver={handleDragOver}
-                        onDrop={(e, id) => void handleDrop(e, id)}
-                        onDragEnd={handleDragEnd}
-                      />
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                    <div className={gridClass}>
+                      {section.items.map((app) => {
+                        const requiresPwd = isAppPasswordProtected(app);
+                        return (
+                          <AppTile
+                            key={app.id}
+                            app={app}
+                            density={settings.gridDensity}
+                            requiresPassword={requiresPwd}
+                            reorderEnabled={reorderEnabled}
+                            isDragging={draggedAppId === app.id}
+                            isDropTarget={dropTargetAppId === app.id}
+                            onProtectedOpen={(selected) =>
+                              setVerifyingApp({ app: selected, purpose: 'open' })
+                            }
+                            onEdit={(selected) => {
+                              if (requiresPwd) {
+                                setVerifyingApp({ app: selected, purpose: 'edit' });
+                              } else {
+                                setEditingApp(selected);
+                              }
+                            }}
+                            onTogglePin={(selected) => void handleTogglePin(selected)}
+                            onDragStart={handleDragStart}
+                            onDragOver={handleDragOver}
+                            onDrop={(e, id) => void handleDrop(e, id)}
+                            onDragEnd={handleDragEnd}
+                          />
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )}
           </>
         )}
       </main>
@@ -689,9 +688,7 @@ export default function App() {
           token={token}
           app={editingApp}
           categories={categories}
-          defaultCategoryId={
-            activeFilter !== 'all' && activeFilter !== 'pinned' ? activeFilter : null
-          }
+          defaultCategoryId={null}
           onClose={() => {
             setIsAddModalOpen(false);
             setEditingApp(null);
@@ -736,19 +733,11 @@ export default function App() {
           onCategoriesUpdated={(nextCategories, nextApps) => {
             setCategories(nextCategories);
             if (nextApps) setApps(nextApps);
-            if (
-              activeFilter !== 'all' &&
-              activeFilter !== 'pinned' &&
-              !nextCategories.some((c) => c.id === activeFilter)
-            ) {
-              setActiveFilter('all');
-            }
           }}
           onRestored={(restoredApps, restoredCats, restoredSettings) => {
             setApps(restoredApps);
             setCategories(restoredCats);
             setSettings(restoredSettings);
-            setActiveFilter('all');
           }}
         />
       )}
