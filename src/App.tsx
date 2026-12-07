@@ -11,7 +11,9 @@ import {
 import { AppModal } from './components/AppModal';
 import { AppTile } from './components/AppTile';
 import { BrandLogo, LockScreen } from './components/LockScreen';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PasswordVerifyModal } from './components/PasswordVerifyModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { VaultGateModal } from './components/VaultGateModal';
 import {
@@ -108,9 +110,11 @@ export default function App() {
         if (!active) return;
         setInitialized(status.initialized);
         setEnvManaged(status.envManaged);
-        if (typeof status.brandLogo === 'string') {
-          setSettings((prev) => ({ ...prev, brandLogo: status.brandLogo || '' }));
-        }
+        setSettings((prev) => ({
+          ...prev,
+          brandLogo: typeof status.brandLogo === 'string' ? status.brandLogo : prev.brandLogo,
+          appearance: status.appearance || prev.appearance,
+        }));
         setUnlocked(status.authenticated);
       })
       .catch(() => {
@@ -467,18 +471,21 @@ export default function App() {
 
   if (!unlocked) {
     return (
-      <LockScreen
-        initialized={initialized}
-        envManaged={envManaged}
-        brandLogo={settings.brandLogo}
-        lockReason={lockReason}
-        onUnlock={(loadedSettings) => {
-          setInitialized(true);
-          setLockReason(null);
-          setSettings(loadedSettings);
-          setUnlocked(true);
-        }}
-      />
+      <>
+        <LockScreen
+          initialized={initialized}
+          envManaged={envManaged}
+          brandLogo={settings.brandLogo}
+          lockReason={lockReason}
+          onUnlock={(loadedSettings) => {
+            setInitialized(true);
+            setLockReason(null);
+            setSettings(loadedSettings);
+            setUnlocked(true);
+          }}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -561,6 +568,8 @@ export default function App() {
 
           {/* Primary Actions */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+
             <button
               type="button"
               onClick={() => setIsAddModalOpen(true)}
@@ -898,6 +907,7 @@ export default function App() {
           onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
         />
       )}
+      <OfflineIndicator />
     </div>
   );
 }

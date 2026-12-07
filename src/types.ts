@@ -37,6 +37,7 @@ export interface AuthStatus {
   authenticated: boolean;
   envManaged: boolean;
   brandLogo?: string;
+  appearance?: AppearanceTheme;
 }
 
 export interface DashboardPayload {

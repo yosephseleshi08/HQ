@@ -2,6 +2,7 @@ import { Eye, EyeOff, KeyRound, Lock } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
 import type { LauncherSettings } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LockScreenProps {
   initialized: boolean;
@@ -133,9 +134,12 @@ export function LockScreen({
   return (
     <main className="min-h-screen flex flex-col items-center justify-center px-6 py-12 bg-[var(--rhq-bg)] text-[var(--rhq-text)]">
       <div className="w-full max-w-[420px]">
-        <div className="flex items-center gap-3 mb-8">
-          <BrandLogo logoUrl={brandLogo} className="w-9 h-9 shrink-0" />
-          <span className="text-xl font-semibold tracking-tight">Yosi HQ</span>
+        <div className="flex items-center justify-between gap-3 mb-8">
+          <div className="flex items-center gap-3">
+            <BrandLogo logoUrl={brandLogo} className="w-9 h-9 shrink-0" />
+            <span className="text-xl font-semibold tracking-tight">Yosi HQ</span>
+          </div>
+          <PWAInstallButton compact />
         </div>
 
         <section
