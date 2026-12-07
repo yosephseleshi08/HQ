@@ -6,7 +6,7 @@ import { AppIcon } from './AppIcon';
 import { getSafeExternalHref } from './AppTile';
 
 interface PasswordVerifyModalProps {
-  token: string;
+  uid: string;
   app: LauncherApp;
   purpose: 'open' | 'edit';
   onClose: () => void;
@@ -14,7 +14,7 @@ interface PasswordVerifyModalProps {
 }
 
 export function PasswordVerifyModal({
-  token,
+  uid,
   app,
   purpose,
   onClose,
@@ -44,7 +44,7 @@ export function PasswordVerifyModal({
     setError(null);
     setVerifying(true);
     try {
-      await api.verifyPassword(token, password);
+      await api.verifyPassword(uid, password);
 
       if (purpose === 'edit') {
         onClose();

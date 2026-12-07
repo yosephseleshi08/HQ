@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "Per-user salted master password and Hidden Vault keyphrase verifiers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 512,
+          "pattern": "^pbkdf2\\$[a-f0-9]+\\$[a-f0-9]+$"
+        },
+        "vaultKeyphraseHash": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "passwordHash",
+        "vaultKeyphraseHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LauncherSettingsConfig": {
+      "title": "LauncherSettingsConfig",
+      "description": "User preferences for auto-lock, surface theme, grid density, and brand logo.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "autoLockMinutes": {
+          "type": "integer"
+        },
+        "appearance": {
+          "type": "string",
+          "enum": ["obsidian", "midnight", "graphite", "daylight"]
+        },
+        "gridDensity": {
+          "type": "string",
+          "enum": ["comfortable", "compact"]
+        },
+        "brandLogo": {
+          "type": "string",
+          "maxLength": 600000
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "autoLockMinutes",
+        "appearance",
+        "gridDensity",
+        "brandLogo",
+        "seeded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Application category grouping.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LauncherApp": {
+      "title": "LauncherApp",
+      "description": "Saved application or website entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https?://.+"
+        },
+        "iconType": {
+          "type": "string",
+          "enum": ["favicon", "upload", "monogram"]
+        },
+        "iconValue": {
+          "type": "string",
+          "maxLength": 400000
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "isPinned": {
+          "type": "boolean"
+        },
+        "requirePassword": {
+          "type": "boolean"
+        },
+        "isHidden": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "url",
+        "iconType",
+        "iconValue",
+        "categoryId",
+        "description",
+        "isPinned",
+        "requirePassword",
+        "isHidden",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/config/security": {
+      "schema": {
+        "$ref": "#/entities/SecurityConfig"
+      },
+      "description": "Master password and Hidden Vault keyphrase hashes for a user."
+    },
+    "/users/{userId}/config/settings": {
+      "schema": {
+        "$ref": "#/entities/LauncherSettingsConfig"
+      },
+      "description": "Launcher theme, auto-lock, density, and brand logo settings for a user."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": {
+        "$ref": "#/entities/Category"
+      },
+      "description": "Application categories owned by the user."
+    },
+    "/users/{userId}/apps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/LauncherApp"
+      },
+      "description": "Visible applications displayed on the user's main launcher."
+    },
+    "/users/{userId}/vaultApps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/LauncherApp"
+      },
+      "description": "Hidden Vault applications isolated from the main dashboard."
+    }
+  }
+}

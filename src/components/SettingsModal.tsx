@@ -29,18 +29,24 @@ import { BrandLogo } from './LockScreen';
 const DEFAULT_RIDGE_LOGO_URL = 'https://i.ibb.co/8Dp46NRW/asset-17964221518582sebzodpu.jpg';
 
 interface SettingsModalProps {
-  token: string;
-  vaultToken?: string | null;
-  envManaged: boolean;
+  uid: string;
+  userEmail?: string | null;
+  vaultUnlocked: boolean;
   hasVaultKeyphrase: boolean;
   settings: LauncherSettings;
   categories: Category[];
   apps: LauncherApp[];
+  allVisibleApps: LauncherApp[];
   onClose: () => void;
   onSettingsUpdated: (settings: LauncherSettings) => void;
-  onCategoriesUpdated: (categories: Category[], apps?: LauncherApp[]) => void;
+  onCategoriesUpdated: (
+    categories: Category[],
+    visibleApps?: LauncherApp[],
+    vaultApps?: LauncherApp[]
+  ) => void;
   onRestored: (apps: LauncherApp[], categories: Category[], settings: LauncherSettings) => void;
   onVaultKeyphraseConfigured: () => void;
+  onSignOutGoogle: () => void;
 }
 
 type SettingsTab = 'security' | 'appearance' | 'categories' | 'backup';
@@ -61,18 +67,20 @@ const THEME_OPTIONS: Array<{ id: AppearanceTheme; label: string; swatch: string 
 ];
 
 export function SettingsModal({
-  token,
-  vaultToken = null,
-  envManaged,
+  uid,
+  userEmail,
+  vaultUnlocked,
   hasVaultKeyphrase,
   settings,
   categories,
   apps,
+  allVisibleApps,
   onClose,
   onSettingsUpdated,
   onCategoriesUpdated,
   onRestored,
   onVaultKeyphraseConfigured,
+  onSignOutGoogle,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('security');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -129,7 +137,7 @@ export function SettingsModal({
 
     setSavingPassword(true);
     try {
-      await api.changePassword(token, currentPassword, newPassword);
+      await api.changePassword(uid, currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -160,7 +168,7 @@ export function SettingsModal({
     setSavingVaultPhrase(true);
     try {
       await api.setVaultKeyphrase(
-        token,
+        uid,
         trimmed,
         hasVaultKeyphrase ? vaultMasterPassword : undefined
       );
@@ -185,10 +193,13 @@ export function SettingsModal({
 
   async function handleUpdateSettings(partial: Partial<LauncherSettings>) {
     try {
-      const { settings: updated } = await api.updateSettings(token, partial);
+      const { settings: updated } = await api.updateSettings(uid, partial, settings);
       onSettingsUpdated(updated);
       return updated;
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setLogoMsg({ type: 'err', text: err.message });
+      }
       return null;
     }
   }
@@ -246,7 +257,10 @@ export function SettingsModal({
         const h = img.height * scale;
         ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
 
-        const dataUrl = canvas.toDataURL('image/png');
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > 450_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        }
         const updated = await handleUpdateSettings({ brandLogo: dataUrl });
         if (updated) {
           setLogoUrlInput('');
@@ -266,7 +280,7 @@ export function SettingsModal({
     if (!trimmed) return;
     setCatError(null);
     try {
-      const { category } = await api.createCategory(token, trimmed);
+      const { category } = await api.createCategory(uid, trimmed, categories);
       onCategoriesUpdated([...categories, category]);
       setNewCatName('');
     } catch (err) {
@@ -279,7 +293,7 @@ export function SettingsModal({
     if (!trimmed) return;
     setCatError(null);
     try {
-      const { categories: next } = await api.updateCategory(token, id, trimmed);
+      const { categories: next } = await api.updateCategory(uid, id, trimmed, categories);
       onCategoriesUpdated(next);
       setEditingCatId(null);
     } catch (err) {
@@ -290,8 +304,8 @@ export function SettingsModal({
   async function handleDeleteCategory(id: string) {
     setCatError(null);
     try {
-      const result = await api.deleteCategory(token, id);
-      onCategoriesUpdated(result.categories, result.apps);
+      const result = await api.deleteCategory(uid, id, allVisibleApps, vaultUnlocked);
+      onCategoriesUpdated(result.categories, result.apps, result.vaultApps);
     } catch (err) {
       setCatError(err instanceof ApiError ? err.message : 'Unable to delete category.');
     }
@@ -312,7 +326,7 @@ export function SettingsModal({
   async function handleDownloadBackup() {
     setBackupMsg(null);
     try {
-      const data = await api.getBackup(token, vaultToken);
+      const data = await api.getBackup(uid, vaultUnlocked);
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerDownload(
         `yosi-hq-backup-${dateStr}.json`,
@@ -389,7 +403,7 @@ export function SettingsModal({
     setRestoring(true);
     setBackupMsg(null);
     try {
-      const restored = await api.restoreBackup(token, pendingRestore);
+      const restored = await api.restoreBackup(uid, pendingRestore, hasVaultKeyphrase, settings);
       onRestored(restored.apps, restored.categories, restored.settings);
       setPendingRestore(null);
       setBackupMsg({ type: 'ok', text: 'Applications and categories restored.' });
@@ -500,59 +514,71 @@ export function SettingsModal({
                   </p>
                 </div>
 
-                {envManaged ? (
-                  <p className="text-xs text-[var(--rhq-text-secondary)] rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] p-3.5">
-                    Your master password is currently set via the <span className="font-mono-tabular">MASTER_PASSWORD</span> server secret. Update it in your environment configuration.
-                  </p>
-                ) : (
-                  <form onSubmit={handleChangePassword} className="space-y-3 max-w-sm">
-                    <input
-                      type="password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="Current password"
-                      required
-                      autoComplete="current-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="New password (min 8 characters)"
-                      required
-                      autoComplete="new-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Confirm new password"
-                      required
-                      autoComplete="new-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
+                <form onSubmit={handleChangePassword} className="space-y-3 max-w-sm">
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Current password"
+                    required
+                    autoComplete="current-password"
+                    className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                  />
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New password (min 8 characters)"
+                    required
+                    autoComplete="new-password"
+                    className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                  />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Confirm new password"
+                    required
+                    autoComplete="new-password"
+                    className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                  />
 
-                    {passwordMsg && (
-                      <p
-                        className={`text-xs font-medium ${
-                          passwordMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
-                        }`}
-                      >
-                        {passwordMsg.text}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={savingPassword}
-                      className="px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  {passwordMsg && (
+                    <p
+                      className={`text-xs font-medium ${
+                        passwordMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                      }`}
                     >
-                      {savingPassword ? 'Updating...' : 'Update password'}
-                    </button>
-                  </form>
-                )}
+                      {passwordMsg.text}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingPassword}
+                    className="px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingPassword ? 'Updating...' : 'Update password'}
+                  </button>
+                </form>
+              </section>
+
+              <div className="border-t border-[var(--rhq-border)]" />
+
+              <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Cloud Sync Account</h3>
+                  <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
+                    {userEmail ? `Synced to ${userEmail}` : 'Connected via Google Sign-In'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSignOutGoogle}
+                  className="px-3.5 py-2 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] hover:border-[var(--rhq-border-hover)] text-xs font-medium text-[var(--rhq-text)] cursor-pointer self-start sm:self-auto"
+                >
+                  Sign out of Google
+                </button>
               </section>
 
               <div className="border-t border-[var(--rhq-border)]" />

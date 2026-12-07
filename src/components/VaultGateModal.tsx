@@ -4,14 +4,14 @@ import { api, ApiError } from '../lib/api';
 import type { LauncherApp } from '../types';
 
 interface VaultGateModalProps {
-  token: string;
+  uid: string;
   phrase: string;
   onClose: () => void;
-  onUnlocked: (vaultToken: string, hiddenApps: LauncherApp[]) => void;
+  onUnlocked: (hiddenApps: LauncherApp[]) => void;
 }
 
 export function VaultGateModal({
-  token,
+  uid,
   phrase,
   onClose,
   onUnlocked,
@@ -39,9 +39,9 @@ export function VaultGateModal({
     setError(null);
     setUnlocking(true);
     try {
-      const result = await api.unlockVault(token, phrase, password);
+      const result = await api.unlockVault(uid, phrase, password);
       setPassword('');
-      onUnlocked(result.vaultToken, result.apps);
+      onUnlocked(result.apps);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to unlock Hidden Vault.');
     } finally {

@@ -1,3 +1,4 @@
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { ArrowLeft, Lock, Plus, Search, Settings, ShieldCheck, X } from 'lucide-react';
 import {
   useCallback,
@@ -14,29 +15,26 @@ import { BrandLogo, LockScreen } from './components/LockScreen';
 import { PasswordVerifyModal } from './components/PasswordVerifyModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VaultGateModal } from './components/VaultGateModal';
-import { api, ApiError } from './lib/api';
+import { api, DEFAULT_SETTINGS } from './lib/api';
+import { auth } from './lib/firebase';
 import type { Category, LauncherApp, LauncherSettings } from './types';
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
   const [booting, setBooting] = useState(true);
-  const [initialized, setInitialized] = useState(true);
-  const [envManaged, setEnvManaged] = useState(false);
-  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [initialized, setInitialized] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
   const [lockReason, setLockReason] = useState<string | null>(null);
 
   const [apps, setApps] = useState<LauncherApp[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [hasVaultKeyphrase, setHasVaultKeyphrase] = useState(false);
-  const [vaultToken, setVaultToken] = useState<string | null>(null);
+  const [inVault, setInVault] = useState(false);
   const [vaultApps, setVaultApps] = useState<LauncherApp[]>([]);
   const [pendingVaultPhrase, setPendingVaultPhrase] = useState<string | null>(null);
   const [checkingVaultPhrase, setCheckingVaultPhrase] = useState(false);
-  const [settings, setSettings] = useState<LauncherSettings>({
-    autoLockMinutes: 15,
-    appearance: 'obsidian',
-    gridDensity: 'comfortable',
-    brandLogo: 'https://i.ibb.co/8Dp46NRW/asset-17964221518582sebzodpu.jpg',
-  });
+  const [settings, setSettings] = useState<LauncherSettings>({ ...DEFAULT_SETTINGS });
   const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,84 +65,98 @@ export default function App() {
     }
   }, [settings.appearance]);
 
-  // Initial auth status check
+  // Subscribe to Firebase Auth state
   useEffect(() => {
-    let active = true;
-    api
-      .getAuthStatus(null)
-      .then((status) => {
-        if (!active) return;
-        setInitialized(status.initialized);
-        setEnvManaged(status.envManaged);
-        if (typeof status.brandLogo === 'string') {
-          setSettings((prev) => ({ ...prev, brandLogo: status.brandLogo || '' }));
-        }
-      })
-      .catch(() => {
-        // fallback stays on lock screen
-      })
-      .finally(() => {
-        if (active) setBooting(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleLock = useCallback(
-    async (reason?: string) => {
-      const currentToken = token;
-      setToken(null);
-      setVaultToken(null);
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setUnlocked(false);
+      setInVault(false);
       setVaultApps([]);
-      setPendingVaultPhrase(null);
-      setHasVaultKeyphrase(false);
       setApps([]);
       setCategories([]);
+      setPendingVaultPhrase(null);
       setIsAddModalOpen(false);
       setEditingApp(null);
       setVerifyingApp(null);
       setIsSettingsOpen(false);
       setSearchQuery('');
-      setLockReason(reason || null);
+      setAuthReady(true);
 
-      if (currentToken) {
-        try {
-          await api.logout(currentToken);
-        } catch {
-          // ignore logout errors
-        }
+      if (!firebaseUser) {
+        setInitialized(false);
+        setHasVaultKeyphrase(false);
+        setSettings({ ...DEFAULT_SETTINGS });
+        setBooting(false);
+      } else {
+        setBooting(true);
       }
-    },
-    [token]
-  );
+    });
+    return unsubscribe;
+  }, []);
 
-  const handleExitVault = useCallback(async () => {
-    const currentToken = token;
-    const currentVaultToken = vaultToken;
-    setVaultToken(null);
+  // Load persisted bootstrap state (password initialized, theme, brand logo) once signed in
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let active = true;
+    setBooting(true);
+
+    api
+      .getBootstrapState(user.uid)
+      .then((state) => {
+        if (!active) return;
+        setInitialized(state.initialized);
+        setHasVaultKeyphrase(state.hasVaultKeyphrase);
+        setSettings(state.settings);
+      })
+      .catch(() => {
+        // Keep defaults on transient error
+      })
+      .finally(() => {
+        if (active) setBooting(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user]);
+
+  const handleLock = useCallback((reason?: string) => {
+    setUnlocked(false);
+    setInVault(false);
+    setVaultApps([]);
+    setPendingVaultPhrase(null);
+    setApps([]);
+    setCategories([]);
+    setIsAddModalOpen(false);
+    setEditingApp(null);
+    setVerifyingApp(null);
+    setIsSettingsOpen(false);
+    setSearchQuery('');
+    setLockReason(reason || null);
+  }, []);
+
+  const handleExitVault = useCallback(() => {
+    setInVault(false);
     setVaultApps([]);
     setSearchQuery('');
     setEditingApp(null);
     setIsAddModalOpen(false);
     setVerifyingApp(null);
-    if (currentToken && currentVaultToken) {
-      try {
-        await api.lockVault(currentToken, currentVaultToken);
-      } catch {
-        // ignore lock errors
-      }
-    }
-  }, [token, vaultToken]);
+  }, []);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    handleLock();
+    await signOut(auth);
+  }, [handleLock]);
 
   // Load dashboard when unlocked
   useEffect(() => {
-    if (!token) return;
+    if (!user || !unlocked) return;
     let active = true;
     setLoadingDashboard(true);
 
     api
-      .getDashboard(token)
+      .getDashboard(user.uid)
       .then((data) => {
         if (!active) return;
         setApps(data.apps);
@@ -152,11 +164,8 @@ export default function App() {
         setSettings(data.settings);
         setHasVaultKeyphrase(Boolean(data.hasVaultKeyphrase));
       })
-      .catch((err) => {
-        if (!active) return;
-        if (err instanceof ApiError && err.status === 401) {
-          void handleLock('Your session expired. Enter your master password to continue.');
-        }
+      .catch(() => {
+        // Keep current state
       })
       .finally(() => {
         if (active) setLoadingDashboard(false);
@@ -165,14 +174,13 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [token, handleLock]);
+  }, [user, unlocked]);
 
-  const inVault = Boolean(vaultToken);
   const activeApps = inVault ? vaultApps : apps;
 
   // Background favicon hydration for apps using 'favicon' without cached data URI
   useEffect(() => {
-    if (!token || activeApps.length === 0) return;
+    if (!user || !unlocked || activeApps.length === 0) return;
 
     const pending = activeApps.filter(
       (app) =>
@@ -189,24 +197,19 @@ export default function App() {
         if (cancelled) break;
         attemptedFaviconsRef.current.add(item.id);
         try {
-          const { iconDataUrl } = await api.fetchFavicon(token, item.url);
+          const { iconDataUrl } = await api.fetchFavicon(item.url);
           if (cancelled || !iconDataUrl) continue;
-          const { app: updated } = await api.updateApp(
-            token,
-            item.id,
-            {
-              name: item.name,
-              url: item.url,
-              iconType: 'favicon',
-              iconValue: iconDataUrl,
-              categoryId: item.categoryId,
-              description: item.description,
-              isPinned: item.isPinned,
-              requirePassword: item.requirePassword,
-              isHidden: item.isHidden,
-            },
-            item.isHidden ? vaultToken : null
-          );
+          const { app: updated } = await api.updateApp(user.uid, item, {
+            name: item.name,
+            url: item.url,
+            iconType: 'favicon',
+            iconValue: iconDataUrl,
+            categoryId: item.categoryId,
+            description: item.description,
+            isPinned: item.isPinned,
+            requirePassword: item.requirePassword,
+            isHidden: item.isHidden,
+          });
           if (!cancelled) {
             if (updated.isHidden) {
               setVaultApps((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
@@ -223,11 +226,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token, vaultToken, activeApps]);
+  }, [user, unlocked, activeApps]);
 
   // Inactivity auto-lock monitor
   useEffect(() => {
-    if (!token || settings.autoLockMinutes <= 0) return;
+    if (!user || !unlocked || settings.autoLockMinutes <= 0) return;
 
     const markActive = () => {
       lastActivityRef.current = Date.now();
@@ -246,9 +249,7 @@ export default function App() {
     const interval = window.setInterval(() => {
       const idleMs = Date.now() - lastActivityRef.current;
       if (idleMs >= settings.autoLockMinutes * 60 * 1000) {
-        void handleLock(
-          `Locked automatically after ${settings.autoLockMinutes} minutes of inactivity.`
-        );
+        handleLock(`Locked automatically after ${settings.autoLockMinutes} minutes of inactivity.`);
       }
     }, 10_000);
 
@@ -256,11 +257,11 @@ export default function App() {
       events.forEach((evt) => window.removeEventListener(evt, markActive));
       window.clearInterval(interval);
     };
-  }, [token, settings.autoLockMinutes, handleLock]);
+  }, [user, unlocked, settings.autoLockMinutes, handleLock]);
 
   // Keyboard shortcut: Cmd/Ctrl + K or '/' to focus search
   useEffect(() => {
-    if (!token) return;
+    if (!user || !unlocked) return;
 
     function handleKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -280,7 +281,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [token]);
+  }, [user, unlocked]);
 
   const categoryNameMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),
@@ -347,26 +348,24 @@ export default function App() {
   async function handleSearchSubmit(e: FormEvent) {
     e.preventDefault();
     const phrase = searchQuery.trim();
-    if (!token || !phrase || inVault || checkingVaultPhrase) return;
+    if (!user || !phrase || inVault || checkingVaultPhrase) return;
 
     setCheckingVaultPhrase(true);
     try {
-      const { matched } = await api.checkVaultKeyphrase(token, phrase);
+      const { matched } = await api.checkVaultKeyphrase(user.uid, phrase);
       if (matched) {
         setSearchQuery('');
         setPendingVaultPhrase(phrase);
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        void handleLock('Your session expired. Enter your master password to continue.');
-      }
+    } catch {
+      // ignore transient check failure
     } finally {
       setCheckingVaultPhrase(false);
     }
   }
 
   async function handleTogglePin(app: LauncherApp) {
-    if (!token) return;
+    if (!user) return;
     const setTarget = inVault ? setVaultApps : setApps;
     setTarget((prev) =>
       prev.map((item) =>
@@ -374,7 +373,7 @@ export default function App() {
       )
     );
     try {
-      await api.togglePinApp(token, app.id, inVault ? vaultToken : null);
+      await api.togglePinApp(user.uid, app);
     } catch {
       // revert on failure
       setTarget((prev) =>
@@ -405,7 +404,7 @@ export default function App() {
     setDraggedAppId(null);
     setDropTargetAppId(null);
 
-    if (!reorderEnabled || !token || !sourceId || sourceId === targetId) return;
+    if (!reorderEnabled || !user || !sourceId || sourceId === targetId) return;
 
     const currentOrder = [...activeApps];
     const fromIndex = currentOrder.findIndex((a) => a.id === sourceId);
@@ -421,11 +420,13 @@ export default function App() {
           ...moved,
           categoryId: targetCategoryId,
           requirePassword:
-            moved.requirePassword ||
-            Boolean(
-              targetCategoryId &&
-                categoryNameMap.get(targetCategoryId)?.trim().toLowerCase() === 'agency'
-            ),
+            moved.isHidden
+              ? false
+              : moved.requirePassword ||
+                Boolean(
+                  targetCategoryId &&
+                    categoryNameMap.get(targetCategoryId)?.trim().toLowerCase() === 'agency'
+                ),
         }
       : moved;
 
@@ -437,35 +438,25 @@ export default function App() {
 
     try {
       if (categoryChanged) {
-        await api.updateApp(
-          token,
-          updatedMoved.id,
-          {
-            name: updatedMoved.name,
-            url: updatedMoved.url,
-            iconType: updatedMoved.iconType,
-            iconValue: updatedMoved.iconValue,
-            categoryId: targetCategoryId,
-            description: updatedMoved.description,
-            isPinned: updatedMoved.isPinned,
-            requirePassword: updatedMoved.requirePassword,
-            isHidden: updatedMoved.isHidden,
-          },
-          inVault ? vaultToken : null
-        );
+        await api.updateApp(user.uid, moved, {
+          name: updatedMoved.name,
+          url: updatedMoved.url,
+          iconType: updatedMoved.iconType,
+          iconValue: updatedMoved.iconValue,
+          categoryId: targetCategoryId,
+          description: updatedMoved.description,
+          isPinned: updatedMoved.isPinned,
+          requirePassword: updatedMoved.requirePassword,
+          isHidden: updatedMoved.isHidden,
+        });
       }
-      await api.reorderApps(
-        token,
-        reindexed.map((a) => a.id),
-        inVault ? 'vault' : 'visible',
-        inVault ? vaultToken : null
-      );
+      await api.reorderApps(user.uid, reindexed, inVault ? 'vault' : 'visible');
     } catch {
-      if (inVault && vaultToken) {
-        const refreshedVault = await api.getVaultApps(token, vaultToken);
+      if (inVault) {
+        const refreshedVault = await api.getVaultApps(user.uid);
         setVaultApps(refreshedVault.apps);
       } else {
-        const refreshed = await api.getDashboard(token);
+        const refreshed = await api.getDashboard(user.uid);
         setApps(refreshed.apps);
       }
     }
@@ -476,7 +467,7 @@ export default function App() {
     setDropTargetAppId(null);
   }
 
-  if (booting) {
+  if (!authReady || booting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--rhq-bg)] text-[var(--rhq-text-muted)] text-sm">
         Loading Yosi HQ...
@@ -484,17 +475,18 @@ export default function App() {
     );
   }
 
-  if (!token) {
+  if (!user || !unlocked) {
     return (
       <LockScreen
+        user={user}
         initialized={initialized}
         brandLogo={settings.brandLogo}
         lockReason={lockReason}
-        onUnlock={(newToken, loadedSettings) => {
+        onUnlock={(loadedSettings) => {
           setInitialized(true);
           setLockReason(null);
           setSettings(loadedSettings);
-          setToken(newToken);
+          setUnlocked(true);
         }}
       />
     );
@@ -818,10 +810,10 @@ export default function App() {
       {/* Add / Edit Application Modal */}
       {(isAddModalOpen || editingApp) && (
         <AppModal
-          token={token}
-          vaultToken={vaultToken}
+          uid={user.uid}
           hasVaultKeyphrase={hasVaultKeyphrase}
           defaultHidden={inVault}
+          nextSortOrder={activeApps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1}
           app={editingApp}
           categories={categories}
           defaultCategoryId={null}
@@ -832,7 +824,7 @@ export default function App() {
           onSaved={(savedApp) => {
             if (savedApp.isHidden) {
               setApps((prev) => prev.filter((item) => item.id !== savedApp.id));
-              if (vaultToken) {
+              if (inVault) {
                 setVaultApps((prev) => {
                   const exists = prev.some((item) => item.id === savedApp.id);
                   return exists
@@ -864,12 +856,12 @@ export default function App() {
       {/* Hidden Vault Password Verification Gate */}
       {pendingVaultPhrase && (
         <VaultGateModal
-          token={token}
+          uid={user.uid}
           phrase={pendingVaultPhrase}
           onClose={() => setPendingVaultPhrase(null)}
-          onUnlocked={(newVaultToken, hiddenApps) => {
+          onUnlocked={(hiddenApps) => {
             setPendingVaultPhrase(null);
-            setVaultToken(newVaultToken);
+            setInVault(true);
             setVaultApps(hiddenApps);
             setSearchQuery('');
           }}
@@ -879,7 +871,7 @@ export default function App() {
       {/* Password Gate Modal for Agency / Protected Apps */}
       {verifyingApp && (
         <PasswordVerifyModal
-          token={token}
+          uid={user.uid}
           app={verifyingApp.app}
           purpose={verifyingApp.purpose}
           onClose={() => setVerifyingApp(null)}
@@ -890,36 +882,38 @@ export default function App() {
       {/* Essential Settings Modal */}
       {isSettingsOpen && (
         <SettingsModal
-          token={token}
-          vaultToken={vaultToken}
-          envManaged={envManaged}
+          uid={user.uid}
+          userEmail={user.email}
+          vaultUnlocked={inVault}
           hasVaultKeyphrase={hasVaultKeyphrase}
           settings={settings}
           categories={categories}
           apps={activeApps}
+          allVisibleApps={apps}
           onClose={() => setIsSettingsOpen(false)}
           onSettingsUpdated={(updated) => setSettings(updated)}
-          onCategoriesUpdated={(nextCategories, nextApps) => {
+          onCategoriesUpdated={(nextCategories, nextVisibleApps, nextVaultApps) => {
             setCategories(nextCategories);
-            if (nextApps) {
-              setApps(nextApps.filter((a) => !a.isHidden));
-              if (vaultToken) {
-                setVaultApps(nextApps.filter((a) => a.isHidden));
-              }
+            if (nextVisibleApps) {
+              setApps(nextVisibleApps);
+            }
+            if (nextVaultApps) {
+              setVaultApps(nextVaultApps);
             }
           }}
           onRestored={(restoredApps, restoredCats, restoredSettings) => {
             setApps(restoredApps);
             setCategories(restoredCats);
             setSettings(restoredSettings);
-            if (vaultToken) {
+            if (inVault) {
               void api
-                .getVaultApps(token, vaultToken)
+                .getVaultApps(user.uid)
                 .then((res) => setVaultApps(res.apps))
                 .catch(() => {});
             }
           }}
           onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
+          onSignOutGoogle={() => void handleSignOutGoogle()}
         />
       )}
     </div>

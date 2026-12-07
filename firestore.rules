@@ -1,0 +1,333 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSecurityConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'passwordHash',
+          'vaultKeyphraseHash',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'passwordHash',
+          'vaultKeyphraseHash',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.passwordHash is string &&
+        data.passwordHash.size() >= 10 &&
+        data.passwordHash.size() <= 512 &&
+        data.passwordHash.matches('^pbkdf2\\$[a-f0-9]+\\$[a-f0-9]+$') &&
+        data.vaultKeyphraseHash is string &&
+        data.vaultKeyphraseHash.size() <= 512 &&
+        (data.vaultKeyphraseHash == '' || data.vaultKeyphraseHash.matches('^pbkdf2\\$[a-f0-9]+\\$[a-f0-9]+$')) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettingsConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'autoLockMinutes',
+          'appearance',
+          'gridDensity',
+          'brandLogo',
+          'seeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'autoLockMinutes',
+          'appearance',
+          'gridDensity',
+          'brandLogo',
+          'seeded',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.autoLockMinutes is int &&
+        data.autoLockMinutes >= 0 &&
+        data.autoLockMinutes <= 1440 &&
+        data.appearance is string &&
+        data.appearance.size() >= 1 &&
+        data.appearance.size() <= 32 &&
+        data.appearance in ['obsidian', 'midnight', 'graphite', 'daylight'] &&
+        data.gridDensity is string &&
+        data.gridDensity.size() >= 1 &&
+        data.gridDensity.size() <= 32 &&
+        data.gridDensity in ['comfortable', 'compact'] &&
+        data.brandLogo is string &&
+        data.brandLogo.size() <= 600000 &&
+        data.seeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, userId, categoryId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string &&
+        isValidId(data.id) &&
+        data.id == categoryId &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        data.sortOrder is int &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLauncherApp(data, userId, appId, expectedHidden) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'url',
+          'iconType',
+          'iconValue',
+          'categoryId',
+          'description',
+          'isPinned',
+          'requirePassword',
+          'isHidden',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'url',
+          'iconType',
+          'iconValue',
+          'categoryId',
+          'description',
+          'isPinned',
+          'requirePassword',
+          'isHidden',
+          'sortOrder',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string &&
+        isValidId(data.id) &&
+        data.id == appId &&
+        data.ownerId is string &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        data.url is string &&
+        data.url.size() >= 8 &&
+        data.url.size() <= 2048 &&
+        data.url.matches('^https?://.+') &&
+        data.iconType is string &&
+        data.iconType.size() >= 1 &&
+        data.iconType.size() <= 20 &&
+        data.iconType in ['favicon', 'upload', 'monogram'] &&
+        data.iconValue is string &&
+        data.iconValue.size() <= 400000 &&
+        (data.categoryId == null || (data.categoryId is string && isValidId(data.categoryId))) &&
+        data.description is string &&
+        data.description.size() <= 240 &&
+        data.isPinned is bool &&
+        data.requirePassword is bool &&
+        data.isHidden is bool &&
+        data.isHidden == expectedHidden &&
+        data.sortOrder is int &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/config/security {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow create: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidSecurityConfig(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidSecurityConfig(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['vaultKeyphraseHash', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'vaultKeyphraseHash', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    match /users/{userId}/config/settings {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow create: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidSettingsConfig(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidSettingsConfig(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['autoLockMinutes', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['appearance', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['gridDensity', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['brandLogo', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['autoLockMinutes', 'appearance', 'gridDensity', 'brandLogo', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['autoLockMinutes', 'appearance', 'gridDensity', 'brandLogo', 'seeded', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    match /users/{userId}/categories/{categoryId} {
+      allow get: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwner(userId);
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(userId) &&
+        isValidId(categoryId) &&
+        isVerifiedOwner(userId) &&
+        isValidCategory(incoming(), userId, categoryId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidId(categoryId) &&
+        isVerifiedOwner(userId) &&
+        isValidCategory(incoming(), userId, categoryId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwner(userId);
+    }
+
+    match /users/{userId}/apps/{appId} {
+      allow get: if isValidId(userId) && isValidId(appId) && isVerifiedOwner(userId);
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(userId) &&
+        isValidId(appId) &&
+        isVerifiedOwner(userId) &&
+        isValidLauncherApp(incoming(), userId, appId, false) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidId(appId) &&
+        isVerifiedOwner(userId) &&
+        isValidLauncherApp(incoming(), userId, appId, false) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['iconValue', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['iconType', 'iconValue', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'iconType', 'iconValue', 'categoryId', 'description', 'isPinned', 'requirePassword', 'sortOrder', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'iconType', 'iconValue', 'categoryId', 'description', 'isPinned', 'requirePassword', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(appId) && isVerifiedOwner(userId);
+    }
+
+    match /users/{userId}/vaultApps/{appId} {
+      allow get: if isValidId(userId) && isValidId(appId) && isVerifiedOwner(userId);
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(userId) &&
+        isValidId(appId) &&
+        isVerifiedOwner(userId) &&
+        isValidLauncherApp(incoming(), userId, appId, true) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidId(appId) &&
+        isVerifiedOwner(userId) &&
+        isValidLauncherApp(incoming(), userId, appId, true) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['iconValue', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['iconType', 'iconValue', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'iconType', 'iconValue', 'categoryId', 'description', 'isPinned', 'requirePassword', 'sortOrder', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'iconType', 'iconValue', 'categoryId', 'description', 'isPinned', 'requirePassword', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(appId) && isVerifiedOwner(userId);
+    }
+  }
+}
