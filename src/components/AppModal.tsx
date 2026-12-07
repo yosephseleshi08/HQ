@@ -214,7 +214,7 @@ export function AppModal({
         categoryId: categoryId || null,
         description: description.trim(),
         isPinned,
-        requirePassword: isAgencyCategory || requirePassword,
+        requirePassword: isHidden ? false : isAgencyCategory || requirePassword,
         isHidden,
       };
 
@@ -499,26 +499,28 @@ export function AppModal({
               />
             </label>
 
-            <label className="flex items-center justify-between py-2 px-3 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] cursor-pointer">
-              <div>
-                <span className="flex items-center gap-2 text-sm text-[var(--rhq-text)]">
-                  <Lock className="w-4 h-4 text-[var(--rhq-accent)]" />
-                  Require password to open
-                </span>
-                {isAgencyCategory && (
-                  <p className="text-xs text-[var(--rhq-text-muted)] pl-6 mt-0.5">
-                    Always required for Agency applications
-                  </p>
-                )}
-              </div>
-              <input
-                type="checkbox"
-                checked={isAgencyCategory || requirePassword}
-                disabled={isAgencyCategory}
-                onChange={(e) => setRequirePassword(e.target.checked)}
-                className="w-4 h-4 accent-[var(--rhq-accent)] disabled:opacity-70"
-              />
-            </label>
+            {!isHidden && (
+              <label className="flex items-center justify-between py-2 px-3 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] cursor-pointer">
+                <div>
+                  <span className="flex items-center gap-2 text-sm text-[var(--rhq-text)]">
+                    <Lock className="w-4 h-4 text-[var(--rhq-accent)]" />
+                    Require password to open
+                  </span>
+                  {isAgencyCategory && (
+                    <p className="text-xs text-[var(--rhq-text-muted)] pl-6 mt-0.5">
+                      Always required for Agency applications
+                    </p>
+                  )}
+                </div>
+                <input
+                  type="checkbox"
+                  checked={isAgencyCategory || requirePassword}
+                  disabled={isAgencyCategory}
+                  onChange={(e) => setRequirePassword(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--rhq-accent)] disabled:opacity-70"
+                />
+              </label>
+            )}
 
             <div className="rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 py-2 space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">

@@ -289,12 +289,13 @@ export default function App() {
 
   const isAppPasswordProtected = useCallback(
     (app: LauncherApp) => {
+      if (inVault) return false;
       if (app.requirePassword) return true;
       if (!app.categoryId) return false;
       const catName = categoryNameMap.get(app.categoryId);
       return Boolean(catName && catName.trim().toLowerCase() === 'agency');
     },
-    [categoryNameMap]
+    [inVault, categoryNameMap]
   );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
