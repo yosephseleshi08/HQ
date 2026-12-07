@@ -1,4 +1,4 @@
-import { Lock, Plus, Search, Settings, X } from 'lucide-react';
+import { ArrowLeft, Lock, Plus, Search, Settings, ShieldCheck, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -6,12 +6,14 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type FormEvent,
 } from 'react';
 import { AppModal } from './components/AppModal';
 import { AppTile } from './components/AppTile';
 import { BrandLogo, LockScreen } from './components/LockScreen';
 import { PasswordVerifyModal } from './components/PasswordVerifyModal';
 import { SettingsModal } from './components/SettingsModal';
+import { VaultGateModal } from './components/VaultGateModal';
 import { api, ApiError } from './lib/api';
 import type { Category, LauncherApp, LauncherSettings } from './types';
 
@@ -24,6 +26,11 @@ export default function App() {
 
   const [apps, setApps] = useState<LauncherApp[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [hasVaultKeyphrase, setHasVaultKeyphrase] = useState(false);
+  const [vaultToken, setVaultToken] = useState<string | null>(null);
+  const [vaultApps, setVaultApps] = useState<LauncherApp[]>([]);
+  const [pendingVaultPhrase, setPendingVaultPhrase] = useState<string | null>(null);
+  const [checkingVaultPhrase, setCheckingVaultPhrase] = useState(false);
   const [settings, setSettings] = useState<LauncherSettings>({
     autoLockMinutes: 15,
     appearance: 'obsidian',
@@ -88,6 +95,10 @@ export default function App() {
     async (reason?: string) => {
       const currentToken = token;
       setToken(null);
+      setVaultToken(null);
+      setVaultApps([]);
+      setPendingVaultPhrase(null);
+      setHasVaultKeyphrase(false);
       setApps([]);
       setCategories([]);
       setIsAddModalOpen(false);
@@ -108,6 +119,24 @@ export default function App() {
     [token]
   );
 
+  const handleExitVault = useCallback(async () => {
+    const currentToken = token;
+    const currentVaultToken = vaultToken;
+    setVaultToken(null);
+    setVaultApps([]);
+    setSearchQuery('');
+    setEditingApp(null);
+    setIsAddModalOpen(false);
+    setVerifyingApp(null);
+    if (currentToken && currentVaultToken) {
+      try {
+        await api.lockVault(currentToken, currentVaultToken);
+      } catch {
+        // ignore lock errors
+      }
+    }
+  }, [token, vaultToken]);
+
   // Load dashboard when unlocked
   useEffect(() => {
     if (!token) return;
@@ -121,6 +150,7 @@ export default function App() {
         setApps(data.apps);
         setCategories(data.categories);
         setSettings(data.settings);
+        setHasVaultKeyphrase(Boolean(data.hasVaultKeyphrase));
       })
       .catch((err) => {
         if (!active) return;
@@ -137,11 +167,14 @@ export default function App() {
     };
   }, [token, handleLock]);
 
+  const inVault = Boolean(vaultToken);
+  const activeApps = inVault ? vaultApps : apps;
+
   // Background favicon hydration for apps using 'favicon' without cached data URI
   useEffect(() => {
-    if (!token || apps.length === 0) return;
+    if (!token || activeApps.length === 0) return;
 
-    const pending = apps.filter(
+    const pending = activeApps.filter(
       (app) =>
         app.iconType === 'favicon' &&
         !app.iconValue.startsWith('data:image/') &&
@@ -158,18 +191,28 @@ export default function App() {
         try {
           const { iconDataUrl } = await api.fetchFavicon(token, item.url);
           if (cancelled || !iconDataUrl) continue;
-          const { app: updated } = await api.updateApp(token, item.id, {
-            name: item.name,
-            url: item.url,
-            iconType: 'favicon',
-            iconValue: iconDataUrl,
-            categoryId: item.categoryId,
-            description: item.description,
-            isPinned: item.isPinned,
-            requirePassword: item.requirePassword,
-          });
+          const { app: updated } = await api.updateApp(
+            token,
+            item.id,
+            {
+              name: item.name,
+              url: item.url,
+              iconType: 'favicon',
+              iconValue: iconDataUrl,
+              categoryId: item.categoryId,
+              description: item.description,
+              isPinned: item.isPinned,
+              requirePassword: item.requirePassword,
+              isHidden: item.isHidden,
+            },
+            item.isHidden ? vaultToken : null
+          );
           if (!cancelled) {
-            setApps((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+            if (updated.isHidden) {
+              setVaultApps((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+            } else {
+              setApps((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+            }
           }
         } catch {
           // keep clean monogram fallback
@@ -180,7 +223,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token, apps]);
+  }, [token, vaultToken, activeApps]);
 
   // Inactivity auto-lock monitor
   useEffect(() => {
@@ -257,7 +300,7 @@ export default function App() {
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredApps = useMemo(() => {
-    return apps.filter((app) => {
+    return activeApps.filter((app) => {
       if (!normalizedQuery) return true;
 
       const catName = app.categoryId ? categoryNameMap.get(app.categoryId) || '' : '';
@@ -268,7 +311,7 @@ export default function App() {
         catName.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [apps, normalizedQuery, categoryNameMap]);
+  }, [activeApps, normalizedQuery, categoryNameMap]);
 
   const categorySections = useMemo(() => {
     const sections: Array<{ id: string; title: string; items: LauncherApp[] }> = [];
@@ -292,26 +335,48 @@ export default function App() {
   }, [categories, filteredApps]);
 
   const pinnedApps = useMemo(
-    () => apps.filter((app) => app.isPinned),
-    [apps]
+    () => activeApps.filter((app) => app.isPinned),
+    [activeApps]
   );
 
   const showPinnedRow = !normalizedQuery && pinnedApps.length > 0;
 
   const reorderEnabled = !normalizedQuery;
 
+  async function handleSearchSubmit(e: FormEvent) {
+    e.preventDefault();
+    const phrase = searchQuery.trim();
+    if (!token || !phrase || inVault || checkingVaultPhrase) return;
+
+    setCheckingVaultPhrase(true);
+    try {
+      const { matched } = await api.checkVaultKeyphrase(token, phrase);
+      if (matched) {
+        setSearchQuery('');
+        setPendingVaultPhrase(phrase);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        void handleLock('Your session expired. Enter your master password to continue.');
+      }
+    } finally {
+      setCheckingVaultPhrase(false);
+    }
+  }
+
   async function handleTogglePin(app: LauncherApp) {
     if (!token) return;
-    setApps((prev) =>
+    const setTarget = inVault ? setVaultApps : setApps;
+    setTarget((prev) =>
       prev.map((item) =>
         item.id === app.id ? { ...item, isPinned: !item.isPinned } : item
       )
     );
     try {
-      await api.togglePinApp(token, app.id);
+      await api.togglePinApp(token, app.id, inVault ? vaultToken : null);
     } catch {
       // revert on failure
-      setApps((prev) =>
+      setTarget((prev) =>
         prev.map((item) =>
           item.id === app.id ? { ...item, isPinned: app.isPinned } : item
         )
@@ -341,7 +406,7 @@ export default function App() {
 
     if (!reorderEnabled || !token || !sourceId || sourceId === targetId) return;
 
-    const currentOrder = [...apps];
+    const currentOrder = [...activeApps];
     const fromIndex = currentOrder.findIndex((a) => a.id === sourceId);
     const toIndex = currentOrder.findIndex((a) => a.id === targetId);
     if (fromIndex === -1 || toIndex === -1) return;
@@ -366,29 +431,42 @@ export default function App() {
     currentOrder.splice(toIndex, 0, updatedMoved);
 
     const reindexed = currentOrder.map((item, index) => ({ ...item, sortOrder: index }));
-    setApps(reindexed);
+    const setTarget = inVault ? setVaultApps : setApps;
+    setTarget(reindexed);
 
     try {
       if (categoryChanged) {
-        await api.updateApp(token, updatedMoved.id, {
-          name: updatedMoved.name,
-          url: updatedMoved.url,
-          iconType: updatedMoved.iconType,
-          iconValue: updatedMoved.iconValue,
-          categoryId: targetCategoryId,
-          description: updatedMoved.description,
-          isPinned: updatedMoved.isPinned,
-          requirePassword: updatedMoved.requirePassword,
-        });
+        await api.updateApp(
+          token,
+          updatedMoved.id,
+          {
+            name: updatedMoved.name,
+            url: updatedMoved.url,
+            iconType: updatedMoved.iconType,
+            iconValue: updatedMoved.iconValue,
+            categoryId: targetCategoryId,
+            description: updatedMoved.description,
+            isPinned: updatedMoved.isPinned,
+            requirePassword: updatedMoved.requirePassword,
+            isHidden: updatedMoved.isHidden,
+          },
+          inVault ? vaultToken : null
+        );
       }
       await api.reorderApps(
         token,
-        reindexed.map((a) => a.id)
+        reindexed.map((a) => a.id),
+        inVault ? 'vault' : 'visible',
+        inVault ? vaultToken : null
       );
     } catch {
-      // reload order on failure
-      const refreshed = await api.getDashboard(token);
-      setApps(refreshed.apps);
+      if (inVault && vaultToken) {
+        const refreshedVault = await api.getVaultApps(token, vaultToken);
+        setVaultApps(refreshedVault.apps);
+      } else {
+        const refreshed = await api.getDashboard(token);
+        setApps(refreshed.apps);
+      }
     }
   }
 
@@ -400,7 +478,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--rhq-bg)] text-[var(--rhq-text-muted)] text-sm">
-        Loading Ridge HQ...
+        Loading Yosi HQ...
       </div>
     );
   }
@@ -440,11 +518,11 @@ export default function App() {
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--rhq-accent)] rounded-lg"
           >
             <BrandLogo logoUrl={settings.brandLogo} className="w-7 h-7 shrink-0" />
-            <span className="text-base font-semibold tracking-tight">Ridge HQ</span>
+            <span className="text-base font-semibold tracking-tight">Yosi HQ</span>
           </button>
 
           {/* Search Zone */}
-          <div className="flex-1 max-w-md min-w-0">
+          <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md min-w-0">
             <div className="relative">
               <Search
                 aria-hidden="true"
@@ -461,29 +539,42 @@ export default function App() {
                     searchInputRef.current?.blur();
                   }
                 }}
-                placeholder="Search applications..."
+                placeholder={inVault ? 'Search Hidden Vault...' : 'Search applications...'}
                 aria-label="Search applications"
-                className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-surface)] pl-10 pr-14 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)] transition-colors"
+                className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-surface)] pl-10 pr-20 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)] transition-colors"
               />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              ) : (
-                <kbd
-                  aria-hidden="true"
-                  className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-[var(--rhq-border)] text-[11px] font-mono-tabular text-[var(--rhq-text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                >
-                  /
-                </kbd>
-              )}
+              <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                {searchQuery ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="p-1 rounded text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={checkingVaultPhrase}
+                      aria-label="Submit search"
+                      title="Search"
+                      className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <kbd
+                    aria-hidden="true"
+                    className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-[var(--rhq-border)] text-[11px] font-mono-tabular text-[var(--rhq-text-muted)] pointer-events-none"
+                  >
+                    /
+                  </kbd>
+                )}
+              </div>
             </div>
-          </div>
+          </form>
 
           {/* Primary Actions */}
           <div className="flex items-center gap-2 shrink-0">
@@ -510,7 +601,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleLock()}
-              aria-label="Lock Ridge HQ"
+              aria-label="Lock Yosi HQ"
               title="Lock"
               className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-surface)] hover:border-[var(--rhq-border-hover)] text-xs font-medium text-[var(--rhq-text-secondary)] hover:text-[var(--rhq-text)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -523,6 +614,43 @@ export default function App() {
 
       {/* Main Launcher Workspace */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-9">
+        {inVault && (
+          <div className="rounded-xl border border-[var(--rhq-accent)]/40 bg-[var(--rhq-surface)] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[var(--rhq-accent-soft)] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-[var(--rhq-accent)]" />
+              </div>
+              <div>
+                <h1 className="text-sm font-semibold text-[var(--rhq-text)]">
+                  Hidden Vault · <span className="font-mono-tabular">{vaultApps.length}</span>
+                </h1>
+                <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
+                  These applications stay completely hidden from your main launcher and search results.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(true)}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Hidden App
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExitVault()}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] hover:border-[var(--rhq-border-hover)] text-xs font-medium text-[var(--rhq-text)] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Exit Vault
+              </button>
+            </div>
+          </div>
+        )}
+
         {loadingDashboard ? (
           <div className={gridClass}>
             {Array.from({ length: 8 }).map((_, i) => (
@@ -544,7 +672,7 @@ export default function App() {
                   >
                     Pinned · <span className="font-mono-tabular">{pinnedApps.length}</span>
                   </h2>
-                  {reorderEnabled && apps.length > 1 && (
+                  {reorderEnabled && activeApps.length > 1 && (
                     <span className="hidden sm:inline text-xs text-[var(--rhq-text-muted)]">
                       Drag cards to reorder
                     </span>
@@ -588,12 +716,16 @@ export default function App() {
                 <p className="text-sm font-medium text-[var(--rhq-text)]">
                   {normalizedQuery
                     ? `No applications matching "${searchQuery.trim()}"`
-                    : 'No applications saved yet'}
+                    : inVault
+                      ? 'Your Hidden Vault is empty'
+                      : 'No applications saved yet'}
                 </p>
                 <p className="text-xs text-[var(--rhq-text-muted)]">
                   {normalizedQuery
                     ? 'Try another search term or clear the search box.'
-                    : 'Add any website, agency portal, or web tool to launch it in a new tab.'}
+                    : inVault
+                      ? 'Add an application here or mark any existing application as "Hide in Vault".'
+                      : 'Add any website, agency portal, or web tool to launch it in a new tab.'}
                 </p>
                 <div className="pt-2">
                   {normalizedQuery ? (
@@ -636,7 +768,7 @@ export default function App() {
                         {section.title} ·{' '}
                         <span className="font-mono-tabular">{section.items.length}</span>
                       </h2>
-                      {!showPinnedRow && idx === 0 && reorderEnabled && apps.length > 1 && (
+                      {!showPinnedRow && idx === 0 && reorderEnabled && activeApps.length > 1 && (
                         <span className="hidden sm:inline text-xs text-[var(--rhq-text-muted)]">
                           Drag cards to reorder
                         </span>
@@ -686,6 +818,9 @@ export default function App() {
       {(isAddModalOpen || editingApp) && (
         <AppModal
           token={token}
+          vaultToken={vaultToken}
+          hasVaultKeyphrase={hasVaultKeyphrase}
+          defaultHidden={inVault}
           app={editingApp}
           categories={categories}
           defaultCategoryId={null}
@@ -693,18 +828,49 @@ export default function App() {
             setIsAddModalOpen(false);
             setEditingApp(null);
           }}
-          onSaved={(savedApp, isNew) => {
-            setApps((prev) =>
-              isNew
-                ? [...prev, savedApp]
-                : prev.map((item) => (item.id === savedApp.id ? savedApp : item))
-            );
+          onSaved={(savedApp) => {
+            if (savedApp.isHidden) {
+              setApps((prev) => prev.filter((item) => item.id !== savedApp.id));
+              if (vaultToken) {
+                setVaultApps((prev) => {
+                  const exists = prev.some((item) => item.id === savedApp.id);
+                  return exists
+                    ? prev.map((item) => (item.id === savedApp.id ? savedApp : item))
+                    : [...prev, savedApp];
+                });
+              }
+            } else {
+              setVaultApps((prev) => prev.filter((item) => item.id !== savedApp.id));
+              setApps((prev) => {
+                const exists = prev.some((item) => item.id === savedApp.id);
+                return exists
+                  ? prev.map((item) => (item.id === savedApp.id ? savedApp : item))
+                  : [...prev, savedApp];
+              });
+            }
           }}
           onDeleted={(deletedId) => {
             setApps((prev) => prev.filter((item) => item.id !== deletedId));
+            setVaultApps((prev) => prev.filter((item) => item.id !== deletedId));
           }}
           onCategoryCreated={(newCat) => {
             setCategories((prev) => [...prev, newCat]);
+          }}
+          onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
+        />
+      )}
+
+      {/* Hidden Vault Password Verification Gate */}
+      {pendingVaultPhrase && (
+        <VaultGateModal
+          token={token}
+          phrase={pendingVaultPhrase}
+          onClose={() => setPendingVaultPhrase(null)}
+          onUnlocked={(newVaultToken, hiddenApps) => {
+            setPendingVaultPhrase(null);
+            setVaultToken(newVaultToken);
+            setVaultApps(hiddenApps);
+            setSearchQuery('');
           }}
         />
       )}
@@ -724,21 +890,35 @@ export default function App() {
       {isSettingsOpen && (
         <SettingsModal
           token={token}
+          vaultToken={vaultToken}
           envManaged={envManaged}
+          hasVaultKeyphrase={hasVaultKeyphrase}
           settings={settings}
           categories={categories}
-          apps={apps}
+          apps={activeApps}
           onClose={() => setIsSettingsOpen(false)}
           onSettingsUpdated={(updated) => setSettings(updated)}
           onCategoriesUpdated={(nextCategories, nextApps) => {
             setCategories(nextCategories);
-            if (nextApps) setApps(nextApps);
+            if (nextApps) {
+              setApps(nextApps.filter((a) => !a.isHidden));
+              if (vaultToken) {
+                setVaultApps(nextApps.filter((a) => a.isHidden));
+              }
+            }
           }}
           onRestored={(restoredApps, restoredCats, restoredSettings) => {
             setApps(restoredApps);
             setCategories(restoredCats);
             setSettings(restoredSettings);
+            if (vaultToken) {
+              void api
+                .getVaultApps(token, vaultToken)
+                .then((res) => setVaultApps(res.apps))
+                .catch(() => {});
+            }
           }}
+          onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
         />
       )}
     </div>

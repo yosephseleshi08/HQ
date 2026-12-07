@@ -1,4 +1,4 @@
-import { Globe, ImagePlus, Link2, Loader2, Lock, Pin, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Globe, ImagePlus, Link2, Loader2, Lock, Pin, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
 import type { Category, IconType, LauncherApp } from '../types';
@@ -6,6 +6,9 @@ import { AppIcon } from './AppIcon';
 
 interface AppModalProps {
   token: string;
+  vaultToken?: string | null;
+  hasVaultKeyphrase: boolean;
+  defaultHidden?: boolean;
   app: LauncherApp | null;
   categories: Category[];
   defaultCategoryId?: string | null;
@@ -13,6 +16,7 @@ interface AppModalProps {
   onSaved: (app: LauncherApp, isNew: boolean) => void;
   onDeleted: (appId: string) => void;
   onCategoryCreated: (category: Category) => void;
+  onVaultKeyphraseConfigured?: () => void;
 }
 
 const MONOGRAM_SWATCHES = [
@@ -33,6 +37,9 @@ function normalizeUrlInput(raw: string): string {
 
 export function AppModal({
   token,
+  vaultToken = null,
+  hasVaultKeyphrase,
+  defaultHidden = false,
   app,
   categories,
   defaultCategoryId = null,
@@ -40,6 +47,7 @@ export function AppModal({
   onSaved,
   onDeleted,
   onCategoryCreated,
+  onVaultKeyphraseConfigured,
 }: AppModalProps) {
   const isEditing = Boolean(app);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -50,6 +58,9 @@ export function AppModal({
   const [description, setDescription] = useState(app?.description || '');
   const [isPinned, setIsPinned] = useState<boolean>(app?.isPinned || false);
   const [requirePassword, setRequirePassword] = useState<boolean>(app?.requirePassword || false);
+  const [isHidden, setIsHidden] = useState<boolean>(app?.isHidden ?? defaultHidden);
+  const [inlineKeyphrase, setInlineKeyphrase] = useState('');
+  const [showInlineKeyphrase, setShowInlineKeyphrase] = useState(false);
   const [iconType, setIconType] = useState<IconType>(app?.iconType || 'favicon');
   const [iconValue, setIconValue] = useState<string>(app?.iconValue || '#4C8BF5');
 
@@ -180,8 +191,21 @@ export function AppModal({
       return;
     }
 
+    if (isHidden && !hasVaultKeyphrase) {
+      const trimmedPhrase = inlineKeyphrase.trim();
+      if (trimmedPhrase.length < 4 || trimmedPhrase.length > 128) {
+        setError('Enter a secret Vault keyphrase (between 4 and 128 characters).');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
+      if (isHidden && !hasVaultKeyphrase) {
+        await api.setVaultKeyphrase(token, inlineKeyphrase.trim());
+        onVaultKeyphraseConfigured?.();
+      }
+
       const payload = {
         name: trimmedName,
         url: normalizedUrl,
@@ -191,10 +215,11 @@ export function AppModal({
         description: description.trim(),
         isPinned,
         requirePassword: isAgencyCategory || requirePassword,
+        isHidden,
       };
 
       if (app) {
-        const { app: updated } = await api.updateApp(token, app.id, payload);
+        const { app: updated } = await api.updateApp(token, app.id, payload, vaultToken);
         onSaved(updated, false);
       } else {
         const { app: created } = await api.createApp(token, payload);
@@ -212,7 +237,7 @@ export function AppModal({
     if (!app) return;
     setDeleting(true);
     try {
-      await api.deleteApp(token, app.id);
+      await api.deleteApp(token, app.id, vaultToken);
       onDeleted(app.id);
       onClose();
     } catch (err) {
@@ -494,6 +519,60 @@ export function AppModal({
                 className="w-4 h-4 accent-[var(--rhq-accent)] disabled:opacity-70"
               />
             </label>
+
+            <div className="rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 py-2 space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <span className="flex items-center gap-2 text-sm text-[var(--rhq-text)]">
+                    <EyeOff className="w-4 h-4 text-[var(--rhq-accent)]" />
+                    Hide in Vault
+                  </span>
+                  <p className="text-xs text-[var(--rhq-text-muted)] pl-6 mt-0.5">
+                    Completely hidden unless you search your secret keyphrase
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={isHidden}
+                  onChange={(e) => setIsHidden(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--rhq-accent)]"
+                />
+              </label>
+
+              {isHidden && !hasVaultKeyphrase && (
+                <div className="pt-2 border-t border-[var(--rhq-border)] space-y-1.5">
+                  <label
+                    htmlFor="inline-vault-keyphrase"
+                    className="block text-xs font-medium text-[var(--rhq-text-secondary)]"
+                  >
+                    Set your secret Vault keyphrase
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="inline-vault-keyphrase"
+                      type={showInlineKeyphrase ? 'text' : 'password'}
+                      value={inlineKeyphrase}
+                      onChange={(e) => setInlineKeyphrase(e.target.value)}
+                      placeholder="Secret keyphrase (min 4 characters)"
+                      autoComplete="off"
+                      className="w-full h-9 rounded-md border border-[var(--rhq-border)] bg-[var(--rhq-surface)] px-3 pr-9 text-xs text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInlineKeyphrase((prev) => !prev)}
+                      aria-label={showInlineKeyphrase ? 'Hide keyphrase' : 'Show keyphrase'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
+                    >
+                      {showInlineKeyphrase ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {error && (

@@ -1,6 +1,8 @@
 import {
   Check,
   Download,
+  Eye,
+  EyeOff,
   FolderKanban,
   ImagePlus,
   KeyRound,
@@ -28,7 +30,9 @@ const DEFAULT_RIDGE_LOGO_URL = 'https://i.ibb.co/8Dp46NRW/asset-17964221518582se
 
 interface SettingsModalProps {
   token: string;
+  vaultToken?: string | null;
   envManaged: boolean;
+  hasVaultKeyphrase: boolean;
   settings: LauncherSettings;
   categories: Category[];
   apps: LauncherApp[];
@@ -36,6 +40,7 @@ interface SettingsModalProps {
   onSettingsUpdated: (settings: LauncherSettings) => void;
   onCategoriesUpdated: (categories: Category[], apps?: LauncherApp[]) => void;
   onRestored: (apps: LauncherApp[], categories: Category[], settings: LauncherSettings) => void;
+  onVaultKeyphraseConfigured: () => void;
 }
 
 type SettingsTab = 'security' | 'appearance' | 'categories' | 'backup';
@@ -57,7 +62,9 @@ const THEME_OPTIONS: Array<{ id: AppearanceTheme; label: string; swatch: string 
 
 export function SettingsModal({
   token,
+  vaultToken = null,
   envManaged,
+  hasVaultKeyphrase,
   settings,
   categories,
   apps,
@@ -65,6 +72,7 @@ export function SettingsModal({
   onSettingsUpdated,
   onCategoriesUpdated,
   onRestored,
+  onVaultKeyphraseConfigured,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('security');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -75,6 +83,13 @@ export function SettingsModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordMsg, setPasswordMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [savingPassword, setSavingPassword] = useState(false);
+
+  // Hidden Vault keyphrase state
+  const [vaultMasterPassword, setVaultMasterPassword] = useState('');
+  const [vaultKeyphrase, setVaultKeyphrase] = useState('');
+  const [showVaultKeyphrase, setShowVaultKeyphrase] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [savingVaultPhrase, setSavingVaultPhrase] = useState(false);
 
   // Categories state
   const [newCatName, setNewCatName] = useState('');
@@ -129,6 +144,45 @@ export function SettingsModal({
     }
   }
 
+  async function handleSaveVaultKeyphrase(e: FormEvent) {
+    e.preventDefault();
+    setVaultMsg(null);
+    const trimmed = vaultKeyphrase.trim();
+    if (trimmed.length < 4 || trimmed.length > 128) {
+      setVaultMsg({ type: 'err', text: 'Keyphrase must be between 4 and 128 characters.' });
+      return;
+    }
+    if (hasVaultKeyphrase && !vaultMasterPassword) {
+      setVaultMsg({ type: 'err', text: 'Enter your master password to change the keyphrase.' });
+      return;
+    }
+
+    setSavingVaultPhrase(true);
+    try {
+      await api.setVaultKeyphrase(
+        token,
+        trimmed,
+        hasVaultKeyphrase ? vaultMasterPassword : undefined
+      );
+      setVaultKeyphrase('');
+      setVaultMasterPassword('');
+      onVaultKeyphraseConfigured();
+      setVaultMsg({
+        type: 'ok',
+        text: hasVaultKeyphrase
+          ? 'Hidden Vault keyphrase updated.'
+          : 'Hidden Vault keyphrase saved.',
+      });
+    } catch (err) {
+      setVaultMsg({
+        type: 'err',
+        text: err instanceof ApiError ? err.message : 'Unable to save Hidden Vault keyphrase.',
+      });
+    } finally {
+      setSavingVaultPhrase(false);
+    }
+  }
+
   async function handleUpdateSettings(partial: Partial<LauncherSettings>) {
     try {
       const { settings: updated } = await api.updateSettings(token, partial);
@@ -145,7 +199,7 @@ export function SettingsModal({
     const trimmed = logoUrlInput.trim();
     if (!trimmed) {
       await handleUpdateSettings({ brandLogo: '' });
-      setLogoMsg({ type: 'ok', text: 'Reverted to default Ridge mark.' });
+      setLogoMsg({ type: 'ok', text: 'Reverted to default Yosi mark.' });
       return;
     }
     try {
@@ -258,10 +312,10 @@ export function SettingsModal({
   async function handleDownloadBackup() {
     setBackupMsg(null);
     try {
-      const data = await api.getBackup(token);
+      const data = await api.getBackup(token, vaultToken);
       const dateStr = new Date().toISOString().slice(0, 10);
       triggerDownload(
-        `ridge-hq-backup-${dateStr}.json`,
+        `yosi-hq-backup-${dateStr}.json`,
         JSON.stringify(data, null, 2),
         'application/json'
       );
@@ -287,7 +341,7 @@ export function SettingsModal({
       ),
     ];
     const dateStr = new Date().toISOString().slice(0, 10);
-    triggerDownload(`ridge-hq-apps-${dateStr}.csv`, rows.join('\n'), 'text/csv;charset=utf-8');
+    triggerDownload(`yosi-hq-apps-${dateStr}.csv`, rows.join('\n'), 'text/csv;charset=utf-8');
     setBackupMsg({ type: 'ok', text: 'Application list exported as CSV.' });
   }
 
@@ -302,7 +356,7 @@ export function SettingsModal({
     }));
     const dateStr = new Date().toISOString().slice(0, 10);
     triggerDownload(
-      `ridge-hq-apps-${dateStr}.json`,
+      `yosi-hq-apps-${dateStr}.json`,
       JSON.stringify(exportList, null, 2),
       'application/json'
     );
@@ -319,7 +373,7 @@ export function SettingsModal({
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
         if (!parsed || !Array.isArray(parsed.apps) || !Array.isArray(parsed.categories)) {
-          setBackupMsg({ type: 'err', text: 'Invalid Ridge HQ backup file.' });
+          setBackupMsg({ type: 'err', text: 'Invalid Yosi HQ backup file.' });
           return;
         }
         setPendingRestore(parsed);
@@ -412,7 +466,7 @@ export function SettingsModal({
                 <div>
                   <h3 className="text-sm font-semibold">Auto-Lock Timer</h3>
                   <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                    Automatically lock Ridge HQ after a period of inactivity.
+                    Automatically lock Yosi HQ after a period of inactivity.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -500,6 +554,90 @@ export function SettingsModal({
                   </form>
                 )}
               </section>
+
+              <div className="border-t border-[var(--rhq-border)]" />
+
+              <section className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">Hidden Vault Keyphrase</h3>
+                    <span
+                      className={`text-xs font-medium ${
+                        hasVaultKeyphrase ? 'text-emerald-400' : 'text-[var(--rhq-text-muted)]'
+                      }`}
+                    >
+                      {hasVaultKeyphrase ? 'Configured' : 'Not configured'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
+                    Type this secret keyphrase in the search bar and submit to verify your password and open the Hidden Vault.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveVaultKeyphrase} className="space-y-3 max-w-sm">
+                  {hasVaultKeyphrase && (
+                    <input
+                      type="password"
+                      value={vaultMasterPassword}
+                      onChange={(e) => setVaultMasterPassword(e.target.value)}
+                      placeholder="Current master password"
+                      required
+                      autoComplete="current-password"
+                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                    />
+                  )}
+
+                  <div className="relative">
+                    <input
+                      type={showVaultKeyphrase ? 'text' : 'password'}
+                      value={vaultKeyphrase}
+                      onChange={(e) => setVaultKeyphrase(e.target.value)}
+                      placeholder={
+                        hasVaultKeyphrase
+                          ? 'New secret keyphrase (min 4 characters)'
+                          : 'Create secret keyphrase (min 4 characters)'
+                      }
+                      required
+                      autoComplete="off"
+                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 pr-10 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowVaultKeyphrase((prev) => !prev)}
+                      aria-label={showVaultKeyphrase ? 'Hide keyphrase' : 'Show keyphrase'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
+                    >
+                      {showVaultKeyphrase ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+
+                  {vaultMsg && (
+                    <p
+                      className={`text-xs font-medium ${
+                        vaultMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {vaultMsg.text}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingVaultPhrase}
+                    className="px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingVaultPhrase
+                      ? 'Saving...'
+                      : hasVaultKeyphrase
+                        ? 'Update keyphrase'
+                        : 'Save keyphrase'}
+                  </button>
+                </form>
+              </section>
             </div>
           )}
 
@@ -510,7 +648,7 @@ export function SettingsModal({
                 <div>
                   <h3 className="text-sm font-semibold">Dashboard Theme</h3>
                   <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                    Choose a surface palette for Ridge HQ.
+                    Choose a surface palette for Yosi HQ.
                   </p>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -571,7 +709,7 @@ export function SettingsModal({
 
               <section className="space-y-4">
                 <div>
-                  <h3 className="text-sm font-semibold">Ridge HQ Brand Logo</h3>
+                  <h3 className="text-sm font-semibold">Yosi HQ Brand Logo</h3>
                   <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
                     Paste an image URL or upload a custom logo displayed in the header and lock screen.
                   </p>
@@ -595,12 +733,12 @@ export function SettingsModal({
                         setLogoMsg(null);
                         setLogoUrlInput(DEFAULT_RIDGE_LOGO_URL);
                         const updated = await handleUpdateSettings({ brandLogo: DEFAULT_RIDGE_LOGO_URL });
-                        if (updated) setLogoMsg({ type: 'ok', text: 'Ridge logo applied.' });
+                        if (updated) setLogoMsg({ type: 'ok', text: 'Brand logo applied.' });
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] hover:border-[var(--rhq-border-hover)] text-xs font-medium cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
-                      Use Ridge Logo
+                      Use Default Logo
                     </button>
 
                     {settings.brandLogo && (

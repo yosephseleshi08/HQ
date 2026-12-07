@@ -63,7 +63,7 @@ export function BrandLogo({
     return (
       <img
         src={trimmed}
-        alt="Ridge HQ"
+        alt="Yosi HQ"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={`${className} rounded-lg object-cover border border-[var(--rhq-border-hover)] shrink-0`}
@@ -124,7 +124,7 @@ export function LockScreen({ initialized, brandLogo, lockReason, onUnlock }: Loc
       <div className="w-full max-w-[420px]">
         <div className="flex items-center gap-3 mb-8">
           <BrandLogo logoUrl={brandLogo} className="w-9 h-9 shrink-0" />
-          <span className="text-xl font-semibold tracking-tight">Ridge HQ</span>
+          <span className="text-xl font-semibold tracking-tight">Yosi HQ</span>
         </div>
 
         <section
@@ -217,7 +217,7 @@ export function LockScreen({ initialized, brandLogo, lockReason, onUnlock }: Loc
                   ? 'Unlocking...'
                   : 'Saving...'
                 : initialized
-                  ? 'Unlock Ridge HQ'
+                  ? 'Unlock Yosi HQ'
                   : 'Save & Open Launcher'}
             </button>
           </form>

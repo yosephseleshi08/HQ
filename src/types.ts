@@ -19,6 +19,7 @@ export interface LauncherApp {
   description: string;
   isPinned: boolean;
   requirePassword: boolean;
+  isHidden: boolean;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -42,4 +43,5 @@ export interface DashboardPayload {
   apps: LauncherApp[];
   categories: Category[];
   settings: LauncherSettings;
+  hasVaultKeyphrase: boolean;
 }

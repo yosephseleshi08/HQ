@@ -18,7 +18,8 @@ export class ApiError extends Error {
 async function request<T>(
   path: string,
   options: RequestInit = {},
-  token?: string | null
+  token?: string | null,
+  vaultToken?: string | null
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !headers.has('Content-Type')) {
@@ -26,6 +27,9 @@ async function request<T>(
   }
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (vaultToken) {
+    headers.set('X-Vault-Token', vaultToken);
   }
 
   const res = await fetch(path, {
@@ -82,6 +86,42 @@ export const api = {
   getDashboard: (token: string) =>
     request<DashboardPayload>('/api/dashboard', { method: 'GET' }, token),
 
+  setVaultKeyphrase: (token: string, keyphrase: string, currentPassword?: string) =>
+    request<{ hasVaultKeyphrase: boolean }>(
+      '/api/vault/keyphrase',
+      {
+        method: 'POST',
+        body: JSON.stringify({ keyphrase, currentPassword }),
+      },
+      token
+    ),
+
+  checkVaultKeyphrase: (token: string, phrase: string) =>
+    request<{ matched: boolean }>(
+      '/api/vault/check-keyphrase',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phrase }),
+      },
+      token
+    ),
+
+  unlockVault: (token: string, phrase: string, password: string) =>
+    request<{ vaultToken: string; apps: LauncherApp[] }>(
+      '/api/vault/unlock',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phrase, password }),
+      },
+      token
+    ),
+
+  lockVault: (token: string, vaultToken: string) =>
+    request<{ ok: boolean }>('/api/vault/lock', { method: 'POST' }, token, vaultToken),
+
+  getVaultApps: (token: string, vaultToken: string) =>
+    request<{ apps: LauncherApp[] }>('/api/vault/apps', { method: 'GET' }, token, vaultToken),
+
   fetchFavicon: (token: string, url: string) =>
     request<{ iconDataUrl: string | null }>(
       `/api/favicon?url=${encodeURIComponent(url)}`,
@@ -100,6 +140,7 @@ export const api = {
       description: string;
       isPinned: boolean;
       requirePassword?: boolean;
+      isHidden?: boolean;
     }
   ) =>
     request<{ app: LauncherApp }>(
@@ -120,34 +161,45 @@ export const api = {
       description: string;
       isPinned: boolean;
       requirePassword?: boolean;
+      isHidden?: boolean;
       refreshFavicon?: boolean;
-    }
+    },
+    vaultToken?: string | null
   ) =>
     request<{ app: LauncherApp }>(
       `/api/apps/${encodeURIComponent(id)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      token
+      token,
+      vaultToken
     ),
 
-  togglePinApp: (token: string, id: string) =>
+  togglePinApp: (token: string, id: string, vaultToken?: string | null) =>
     request<{ isPinned: boolean }>(
       `/api/apps/${encodeURIComponent(id)}/pin`,
       { method: 'PATCH' },
-      token
+      token,
+      vaultToken
     ),
 
-  reorderApps: (token: string, orderedIds: string[]) =>
+  reorderApps: (
+    token: string,
+    orderedIds: string[],
+    scope: 'visible' | 'vault' = 'visible',
+    vaultToken?: string | null
+  ) =>
     request<{ apps: LauncherApp[] }>(
       '/api/apps/reorder',
-      { method: 'PATCH', body: JSON.stringify({ orderedIds }) },
-      token
+      { method: 'PATCH', body: JSON.stringify({ orderedIds, scope }) },
+      token,
+      vaultToken
     ),
 
-  deleteApp: (token: string, id: string) =>
+  deleteApp: (token: string, id: string, vaultToken?: string | null) =>
     request<{ ok: boolean }>(
       `/api/apps/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
-      token
+      token,
+      vaultToken
     ),
 
   createCategory: (token: string, name: string) =>
@@ -178,14 +230,14 @@ export const api = {
       token
     ),
 
-  getBackup: (token: string) =>
+  getBackup: (token: string, vaultToken?: string | null) =>
     request<{
       version: number;
       exportedAt: string;
       settings: LauncherSettings;
       categories: Category[];
       apps: LauncherApp[];
-    }>('/api/backup', { method: 'GET' }, token),
+    }>('/api/backup', { method: 'GET' }, token, vaultToken),
 
   restoreBackup: (token: string, backupData: unknown) =>
     request<DashboardPayload>(

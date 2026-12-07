@@ -25,6 +25,7 @@ export interface AppRecord {
   description: string;
   isPinned: boolean;
   requirePassword: boolean;
+  isHidden: boolean;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -53,6 +54,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS auth_config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     password_hash TEXT NOT NULL,
+    vault_keyphrase_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -61,6 +63,13 @@ db.exec(`
     token_hash TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL,
     last_activity_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS vault_sessions (
+    token_hash TEXT PRIMARY KEY,
+    session_token_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   );
 
@@ -91,16 +100,25 @@ db.exec(`
     description TEXT NOT NULL DEFAULT '',
     is_pinned INTEGER NOT NULL DEFAULT 0,
     require_password INTEGER NOT NULL DEFAULT 0,
+    is_hidden INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
 `);
 
-// Safe migration for existing databases created prior to require_password column
+// Safe migration for existing databases
+const authCols = db.prepare('PRAGMA table_info(auth_config)').all() as Array<{ name: string }>;
+if (!authCols.some((c) => c.name === 'vault_keyphrase_hash')) {
+  db.exec(`ALTER TABLE auth_config ADD COLUMN vault_keyphrase_hash TEXT NOT NULL DEFAULT ''`);
+}
+
 const appCols = db.prepare('PRAGMA table_info(apps)').all() as Array<{ name: string }>;
 if (!appCols.some((c) => c.name === 'require_password')) {
   db.exec('ALTER TABLE apps ADD COLUMN require_password INTEGER NOT NULL DEFAULT 0');
+}
+if (!appCols.some((c) => c.name === 'is_hidden')) {
+  db.exec('ALTER TABLE apps ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0');
 }
 // Ensure all apps currently in the Agency category have require_password = 1
 db.exec(`
@@ -345,11 +363,30 @@ export function listCategories(): CategoryRecord[] {
   }));
 }
 
-export function listApps(): AppRecord[] {
+export function getVaultKeyphraseHash(): string {
+  const row = db
+    .prepare('SELECT vault_keyphrase_hash FROM auth_config WHERE id = 1')
+    .get() as { vault_keyphrase_hash: string } | undefined;
+  return row?.vault_keyphrase_hash || '';
+}
+
+export function hasVaultKeyphrase(): boolean {
+  return getVaultKeyphraseHash().length > 0;
+}
+
+export function listApps(visibility: 'visible' | 'hidden' | 'all' = 'visible'): AppRecord[] {
+  const whereClause =
+    visibility === 'visible'
+      ? 'WHERE is_hidden = 0'
+      : visibility === 'hidden'
+        ? 'WHERE is_hidden = 1'
+        : '';
+
   const rows = db
     .prepare(
-      `SELECT id, name, url, icon_type, icon_value, category_id, description, is_pinned, require_password, sort_order, created_at, updated_at
+      `SELECT id, name, url, icon_type, icon_value, category_id, description, is_pinned, require_password, is_hidden, sort_order, created_at, updated_at
        FROM apps
+       ${whereClause}
        ORDER BY sort_order ASC, created_at ASC`
     )
     .all() as Array<{
@@ -362,6 +399,7 @@ export function listApps(): AppRecord[] {
     description: string;
     is_pinned: number;
     require_password: number;
+    is_hidden: number;
     sort_order: number;
     created_at: string;
     updated_at: string;
@@ -377,6 +415,7 @@ export function listApps(): AppRecord[] {
     description: decryptSensitive(row.description),
     isPinned: row.is_pinned === 1,
     requirePassword: row.require_password === 1,
+    isHidden: row.is_hidden === 1,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
