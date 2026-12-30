@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Globe, ImagePlus, Link2, Loader2, Lock, Pin, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Globe, ImagePlus, Link2, Loader2, Pin, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
 import type { Category, IconType, LauncherApp } from '../types';
@@ -6,6 +6,7 @@ import { AppIcon } from './AppIcon';
 
 interface AppModalProps {
   hasVaultKeyphrase: boolean;
+  isVaultUnlocked?: boolean;
   defaultHidden?: boolean;
   app: LauncherApp | null;
   categories: Category[];
@@ -15,6 +16,7 @@ interface AppModalProps {
   onDeleted: (appId: string) => void;
   onCategoryCreated: (category: Category) => void;
   onVaultKeyphraseConfigured?: () => void;
+  onVaultUnlocked?: (hiddenApps: LauncherApp[]) => void;
 }
 
 const MONOGRAM_SWATCHES = [
@@ -35,6 +37,7 @@ function normalizeUrlInput(raw: string): string {
 
 export function AppModal({
   hasVaultKeyphrase,
+  isVaultUnlocked = false,
   defaultHidden = false,
   app,
   categories,
@@ -44,6 +47,7 @@ export function AppModal({
   onDeleted,
   onCategoryCreated,
   onVaultKeyphraseConfigured,
+  onVaultUnlocked,
 }: AppModalProps) {
   const isEditing = Boolean(app);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -53,15 +57,11 @@ export function AppModal({
   const [categoryId, setCategoryId] = useState<string>(app?.categoryId || defaultCategoryId || '');
   const [description, setDescription] = useState(app?.description || '');
   const [isPinned, setIsPinned] = useState<boolean>(app?.isPinned || false);
-  const [requirePassword, setRequirePassword] = useState<boolean>(app?.requirePassword || false);
   const [isHidden, setIsHidden] = useState<boolean>(app?.isHidden ?? defaultHidden);
   const [inlineKeyphrase, setInlineKeyphrase] = useState('');
   const [showInlineKeyphrase, setShowInlineKeyphrase] = useState(false);
   const [iconType, setIconType] = useState<IconType>(app?.iconType || 'favicon');
   const [iconValue, setIconValue] = useState<string>(app?.iconValue || '#4C8BF5');
-
-  const selectedCategory = categories.find((c) => c.id === categoryId);
-  const isAgencyCategory = selectedCategory?.name.trim().toLowerCase() === 'agency';
 
   const [newCategoryName, setNewCategoryName] = useState('');
   const [addingCategory, setAddingCategory] = useState(false);
@@ -190,16 +190,27 @@ export function AppModal({
     if (isHidden && !hasVaultKeyphrase) {
       const trimmedPhrase = inlineKeyphrase.trim();
       if (trimmedPhrase.length < 4 || trimmedPhrase.length > 128) {
-        setError('Enter a secret Vault keyphrase (between 4 and 128 characters).');
+        setError('Enter a unique Hidden Vault password (between 4 and 128 characters).');
+        return;
+      }
+    } else if (isHidden && hasVaultKeyphrase && !isVaultUnlocked) {
+      if (!inlineKeyphrase.trim()) {
+        setError('Enter your Hidden Vault password to save this app in the vault.');
         return;
       }
     }
 
     setSaving(true);
+    let unlockedTemporarily = false;
     try {
       if (isHidden && !hasVaultKeyphrase) {
         await api.setVaultKeyphrase(inlineKeyphrase.trim());
+        unlockedTemporarily = !isVaultUnlocked;
         onVaultKeyphraseConfigured?.();
+      } else if (isHidden && hasVaultKeyphrase && !isVaultUnlocked) {
+        const unlocked = await api.unlockVaultStrict(inlineKeyphrase.trim());
+        unlockedTemporarily = true;
+        onVaultUnlocked?.(unlocked.apps);
       }
 
       const payload = {
@@ -210,7 +221,7 @@ export function AppModal({
         categoryId: categoryId || null,
         description: description.trim(),
         isPinned,
-        requirePassword: isHidden ? false : isAgencyCategory || requirePassword,
+        requirePassword: false,
         isHidden,
       };
 
@@ -225,6 +236,9 @@ export function AppModal({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save application.');
     } finally {
+      if (unlockedTemporarily) {
+        await api.lockVault().catch(() => {});
+      }
       setSaving(false);
     }
   }
@@ -495,29 +509,6 @@ export function AppModal({
               />
             </label>
 
-            {!isHidden && (
-              <label className="flex items-center justify-between py-2 px-3 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] cursor-pointer">
-                <div>
-                  <span className="flex items-center gap-2 text-sm text-[var(--rhq-text)]">
-                    <Lock className="w-4 h-4 text-[var(--rhq-accent)]" />
-                    Require password to open
-                  </span>
-                  {isAgencyCategory && (
-                    <p className="text-xs text-[var(--rhq-text-muted)] pl-6 mt-0.5">
-                      Always required for Agency applications
-                    </p>
-                  )}
-                </div>
-                <input
-                  type="checkbox"
-                  checked={isAgencyCategory || requirePassword}
-                  disabled={isAgencyCategory}
-                  onChange={(e) => setRequirePassword(e.target.checked)}
-                  className="w-4 h-4 accent-[var(--rhq-accent)] disabled:opacity-70"
-                />
-              </label>
-            )}
-
             <div className="rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 py-2 space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
                 <div>
@@ -526,7 +517,7 @@ export function AppModal({
                     Hide in Vault
                   </span>
                   <p className="text-xs text-[var(--rhq-text-muted)] pl-6 mt-0.5">
-                    Completely hidden unless you search your secret keyphrase
+                    Completely hidden unless you search your unique vault password
                   </p>
                 </div>
                 <input
@@ -537,13 +528,15 @@ export function AppModal({
                 />
               </label>
 
-              {isHidden && !hasVaultKeyphrase && (
+              {isHidden && (!hasVaultKeyphrase || !isVaultUnlocked) && (
                 <div className="pt-2 border-t border-[var(--rhq-border)] space-y-1.5">
                   <label
                     htmlFor="inline-vault-keyphrase"
                     className="block text-xs font-medium text-[var(--rhq-text-secondary)]"
                   >
-                    Set your secret Vault keyphrase
+                    {hasVaultKeyphrase
+                      ? 'Enter your Hidden Vault password'
+                      : 'Create your unique Hidden Vault password'}
                   </label>
                   <div className="relative">
                     <input
@@ -551,14 +544,18 @@ export function AppModal({
                       type={showInlineKeyphrase ? 'text' : 'password'}
                       value={inlineKeyphrase}
                       onChange={(e) => setInlineKeyphrase(e.target.value)}
-                      placeholder="Secret keyphrase (min 4 characters)"
+                      placeholder={
+                        hasVaultKeyphrase
+                          ? 'Hidden Vault password'
+                          : 'Unique password (min 4 characters)'
+                      }
                       autoComplete="off"
                       className="w-full h-9 rounded-md border border-[var(--rhq-border)] bg-[var(--rhq-surface)] px-3 pr-9 text-xs text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowInlineKeyphrase((prev) => !prev)}
-                      aria-label={showInlineKeyphrase ? 'Hide keyphrase' : 'Show keyphrase'}
+                      aria-label={showInlineKeyphrase ? 'Hide password' : 'Show password'}
                       className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
                     >
                       {showInlineKeyphrase ? (

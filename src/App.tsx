@@ -1,4 +1,4 @@
-import { ArrowLeft, Lock, Plus, Search, Settings, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, Plus, Search, Settings, ShieldCheck, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -10,45 +10,28 @@ import {
 } from 'react';
 import { AppModal } from './components/AppModal';
 import { AppTile } from './components/AppTile';
-import { BrandLogo, LockScreen } from './components/LockScreen';
+import { BrandLogo } from './components/BrandLogo';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PasswordVerifyModal } from './components/PasswordVerifyModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
-import { VaultGateModal } from './components/VaultGateModal';
-import {
-  api,
-  clearSessionToken,
-  DEFAULT_SETTINGS,
-  setUnauthorizedHandler,
-} from './lib/api';
+import { api, DEFAULT_SETTINGS } from './lib/api';
 import type { Category, LauncherApp, LauncherSettings } from './types';
 
 export default function App() {
-  const [booting, setBooting] = useState(true);
-  const [initialized, setInitialized] = useState(false);
-  const [envManaged, setEnvManaged] = useState(false);
-  const [unlocked, setUnlocked] = useState(false);
-  const [lockReason, setLockReason] = useState<string | null>(null);
-
+  const [loadingDashboard, setLoadingDashboard] = useState(true);
   const [apps, setApps] = useState<LauncherApp[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [hasVaultKeyphrase, setHasVaultKeyphrase] = useState(false);
+  const [hasLegacyData, setHasLegacyData] = useState(false);
   const [inVault, setInVault] = useState(false);
   const [vaultApps, setVaultApps] = useState<LauncherApp[]>([]);
-  const [pendingVaultPhrase, setPendingVaultPhrase] = useState<string | null>(null);
   const [checkingVaultPhrase, setCheckingVaultPhrase] = useState(false);
   const [settings, setSettings] = useState<LauncherSettings>({ ...DEFAULT_SETTINGS });
-  const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingApp, setEditingApp] = useState<LauncherApp | null>(null);
-  const [verifyingApp, setVerifyingApp] = useState<{
-    app: LauncherApp;
-    purpose: 'open' | 'edit';
-  } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const [draggedAppId, setDraggedAppId] = useState<string | null>(null);
@@ -69,79 +52,18 @@ export default function App() {
     }
   }, [settings.appearance]);
 
-  const resetClientSessionState = useCallback((reason?: string) => {
-    setUnlocked(false);
-    setInVault(false);
-    setVaultApps([]);
-    setPendingVaultPhrase(null);
-    setApps([]);
-    setCategories([]);
-    setIsAddModalOpen(false);
-    setEditingApp(null);
-    setVerifyingApp(null);
-    setIsSettingsOpen(false);
-    setSearchQuery('');
-    setLockReason(reason || null);
-  }, []);
-
-  const handleLock = useCallback(
-    async (reason?: string) => {
-      await api.lock();
-      resetClientSessionState(reason);
-    },
-    [resetClientSessionState]
-  );
-
-  // Lock immediately if server rejects session (401)
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      clearSessionToken();
-      resetClientSessionState('Session expired. Enter your master password to unlock.');
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [resetClientSessionState]);
-
-  // Check initial auth/setup state on mount
-  useEffect(() => {
-    let active = true;
-    api
-      .getAuthStatus()
-      .then((status) => {
-        if (!active) return;
-        setInitialized(status.initialized);
-        setEnvManaged(status.envManaged);
-        setSettings((prev) => ({
-          ...prev,
-          brandLogo: typeof status.brandLogo === 'string' ? status.brandLogo : prev.brandLogo,
-          appearance: status.appearance || prev.appearance,
-        }));
-        setUnlocked(status.authenticated);
-      })
-      .catch(() => {
-        // Keep locked on transient error
-      })
-      .finally(() => {
-        if (active) setBooting(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const handleExitVault = useCallback(async () => {
     setInVault(false);
     setVaultApps([]);
     setSearchQuery('');
     setEditingApp(null);
     setIsAddModalOpen(false);
-    setVerifyingApp(null);
+    setIsSettingsOpen(false);
     await api.lockVault().catch(() => {});
   }, []);
 
-  // Load dashboard when unlocked
+  // Load main dashboard immediately on mount (no first-wall password screen)
   useEffect(() => {
-    if (!unlocked) return;
     let active = true;
     setLoadingDashboard(true);
 
@@ -153,9 +75,10 @@ export default function App() {
         setCategories(data.categories);
         setSettings(data.settings);
         setHasVaultKeyphrase(Boolean(data.hasVaultKeyphrase));
+        setHasLegacyData(Boolean(data.hasLegacyData));
       })
       .catch(() => {
-        // Handled by 401 listener if unauthorized
+        // Keep default empty state on unexpected IndexedDB error
       })
       .finally(() => {
         if (active) setLoadingDashboard(false);
@@ -164,13 +87,13 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [unlocked]);
+  }, []);
 
   const activeApps = inVault ? vaultApps : apps;
 
   // Background favicon hydration for apps using 'favicon' without cached data URI
   useEffect(() => {
-    if (!unlocked || activeApps.length === 0) return;
+    if (loadingDashboard || activeApps.length === 0) return;
 
     const pending = activeApps.filter(
       (app) =>
@@ -197,7 +120,7 @@ export default function App() {
             categoryId: item.categoryId,
             description: item.description,
             isPinned: item.isPinned,
-            requirePassword: item.requirePassword,
+            requirePassword: false,
             isHidden: item.isHidden,
           });
           if (!cancelled) {
@@ -216,11 +139,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [unlocked, activeApps]);
+  }, [loadingDashboard, activeApps]);
 
-  // Inactivity auto-lock monitor
+  // Inactivity auto-return timer for Hidden Vault ONLY (main launcher never locks)
   useEffect(() => {
-    if (!unlocked || settings.autoLockMinutes <= 0) return;
+    if (!inVault || settings.autoLockMinutes <= 0) return;
 
     const markActive = () => {
       lastActivityRef.current = Date.now();
@@ -239,9 +162,7 @@ export default function App() {
     const interval = window.setInterval(() => {
       const idleMs = Date.now() - lastActivityRef.current;
       if (idleMs >= settings.autoLockMinutes * 60 * 1000) {
-        void handleLock(
-          `Locked automatically after ${settings.autoLockMinutes} minutes of inactivity.`
-        );
+        void handleExitVault();
       }
     }, 10_000);
 
@@ -249,12 +170,10 @@ export default function App() {
       events.forEach((evt) => window.removeEventListener(evt, markActive));
       window.clearInterval(interval);
     };
-  }, [unlocked, settings.autoLockMinutes, handleLock]);
+  }, [inVault, settings.autoLockMinutes, handleExitVault]);
 
   // Keyboard shortcut: Cmd/Ctrl + K or '/' to focus search
   useEffect(() => {
-    if (!unlocked) return;
-
     function handleKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -273,22 +192,11 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [unlocked]);
+  }, []);
 
   const categoryNameMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),
     [categories]
-  );
-
-  const isAppPasswordProtected = useCallback(
-    (app: LauncherApp) => {
-      if (inVault) return false;
-      if (app.requirePassword) return true;
-      if (!app.categoryId) return false;
-      const catName = categoryNameMap.get(app.categoryId);
-      return Boolean(catName && catName.trim().toLowerCase() === 'agency');
-    },
-    [inVault, categoryNameMap]
   );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -334,7 +242,6 @@ export default function App() {
   );
 
   const showPinnedRow = !normalizedQuery && pinnedApps.length > 0;
-
   const reorderEnabled = !normalizedQuery;
 
   async function handleSearchSubmit(e: FormEvent) {
@@ -344,13 +251,15 @@ export default function App() {
 
     setCheckingVaultPhrase(true);
     try {
-      const { matched } = await api.checkVaultKeyphrase(phrase);
-      if (matched) {
+      const unlocked = await api.unlockVaultByPassword(phrase);
+      if (unlocked) {
         setSearchQuery('');
-        setPendingVaultPhrase(phrase);
+        setVaultApps(unlocked.apps);
+        setInVault(true);
+        searchInputRef.current?.blur();
       }
     } catch {
-      // ignore transient check failure
+      // ignore transient check failure and keep normal search behavior
     } finally {
       setCheckingVaultPhrase(false);
     }
@@ -410,14 +319,7 @@ export default function App() {
       ? {
           ...moved,
           categoryId: targetCategoryId,
-          requirePassword:
-            moved.isHidden
-              ? false
-              : moved.requirePassword ||
-                Boolean(
-                  targetCategoryId &&
-                    categoryNameMap.get(targetCategoryId)?.trim().toLowerCase() === 'agency'
-                ),
+          requirePassword: false,
         }
       : moved;
 
@@ -437,7 +339,7 @@ export default function App() {
           categoryId: targetCategoryId,
           description: updatedMoved.description,
           isPinned: updatedMoved.isPinned,
-          requirePassword: updatedMoved.requirePassword,
+          requirePassword: false,
           isHidden: updatedMoved.isHidden,
         });
       }
@@ -461,34 +363,6 @@ export default function App() {
     setDropTargetAppId(null);
   }
 
-  if (booting) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--rhq-bg)] text-[var(--rhq-text-muted)] text-sm">
-        Loading Yosi HQ...
-      </div>
-    );
-  }
-
-  if (!unlocked) {
-    return (
-      <>
-        <LockScreen
-          initialized={initialized}
-          envManaged={envManaged}
-          brandLogo={settings.brandLogo}
-          lockReason={lockReason}
-          onUnlock={(loadedSettings) => {
-            setInitialized(true);
-            setLockReason(null);
-            setSettings(loadedSettings);
-            setUnlocked(true);
-          }}
-        />
-        <OfflineIndicator />
-      </>
-    );
-  }
-
   const gridClass =
     settings.gridDensity === 'compact'
       ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3'
@@ -504,6 +378,9 @@ export default function App() {
             type="button"
             onClick={() => {
               setSearchQuery('');
+              if (inVault) {
+                void handleExitVault();
+              }
             }}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--rhq-accent)] rounded-lg"
           >
@@ -511,7 +388,7 @@ export default function App() {
             <span className="text-base font-semibold tracking-tight">Yosi HQ</span>
           </button>
 
-          {/* Search Zone */}
+          {/* Search Zone (also unlocks Hidden Vault when entering the unique password + Enter) */}
           <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md min-w-0">
             <div className="relative">
               <Search
@@ -521,6 +398,8 @@ export default function App() {
               <input
                 ref={searchInputRef}
                 type="search"
+                autoComplete="off"
+                spellCheck={false}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -589,17 +468,6 @@ export default function App() {
             >
               <Settings className="w-4 h-4" />
             </button>
-
-            <button
-              type="button"
-              onClick={() => void handleLock()}
-              aria-label="Lock Yosi HQ"
-              title="Lock"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-surface)] hover:border-[var(--rhq-border-hover)] text-xs font-medium text-[var(--rhq-text-secondary)] hover:text-[var(--rhq-text)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Lock</span>
-            </button>
           </div>
         </div>
       </header>
@@ -617,7 +485,9 @@ export default function App() {
                   Hidden Vault · <span className="font-mono-tabular">{vaultApps.length}</span>
                 </h1>
                 <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                  These applications stay completely hidden from your main launcher and search results.
+                  {settings.autoLockMinutes > 0
+                    ? `Hidden from your main launcher. Returns to the main page after ${settings.autoLockMinutes} min idle.`
+                    : 'Hidden from your main launcher until you exit manually or refresh.'}
                 </p>
               </div>
             </div>
@@ -671,33 +541,22 @@ export default function App() {
                   )}
                 </div>
                 <div className={gridClass}>
-                  {pinnedApps.map((app) => {
-                    const requiresPwd = isAppPasswordProtected(app);
-                    return (
-                      <AppTile
-                        key={`pin-${app.id}`}
-                        app={app}
-                        density={settings.gridDensity}
-                        requiresPassword={requiresPwd}
-                        reorderEnabled={false}
-                        onProtectedOpen={(selected) =>
-                          setVerifyingApp({ app: selected, purpose: 'open' })
-                        }
-                        onEdit={(selected) => {
-                          if (requiresPwd) {
-                            setVerifyingApp({ app: selected, purpose: 'edit' });
-                          } else {
-                            setEditingApp(selected);
-                          }
-                        }}
-                        onTogglePin={(selected) => void handleTogglePin(selected)}
-                        onDragStart={() => {}}
-                        onDragOver={() => {}}
-                        onDrop={() => {}}
-                        onDragEnd={() => {}}
-                      />
-                    );
-                  })}
+                  {pinnedApps.map((app) => (
+                    <AppTile
+                      key={`pin-${app.id}`}
+                      app={app}
+                      density={settings.gridDensity}
+                      requiresPassword={false}
+                      reorderEnabled={false}
+                      onProtectedOpen={() => {}}
+                      onEdit={(selected) => setEditingApp(selected)}
+                      onTogglePin={(selected) => void handleTogglePin(selected)}
+                      onDragStart={() => {}}
+                      onDragOver={() => {}}
+                      onDrop={() => {}}
+                      onDragEnd={() => {}}
+                    />
+                  ))}
                 </div>
               </section>
             )}
@@ -768,35 +627,24 @@ export default function App() {
                     </div>
 
                     <div className={gridClass}>
-                      {section.items.map((app) => {
-                        const requiresPwd = isAppPasswordProtected(app);
-                        return (
-                          <AppTile
-                            key={app.id}
-                            app={app}
-                            density={settings.gridDensity}
-                            requiresPassword={requiresPwd}
-                            reorderEnabled={reorderEnabled}
-                            isDragging={draggedAppId === app.id}
-                            isDropTarget={dropTargetAppId === app.id}
-                            onProtectedOpen={(selected) =>
-                              setVerifyingApp({ app: selected, purpose: 'open' })
-                            }
-                            onEdit={(selected) => {
-                              if (requiresPwd) {
-                                setVerifyingApp({ app: selected, purpose: 'edit' });
-                              } else {
-                                setEditingApp(selected);
-                              }
-                            }}
-                            onTogglePin={(selected) => void handleTogglePin(selected)}
-                            onDragStart={handleDragStart}
-                            onDragOver={handleDragOver}
-                            onDrop={(e, id) => void handleDrop(e, id)}
-                            onDragEnd={handleDragEnd}
-                          />
-                        );
-                      })}
+                      {section.items.map((app) => (
+                        <AppTile
+                          key={app.id}
+                          app={app}
+                          density={settings.gridDensity}
+                          requiresPassword={false}
+                          reorderEnabled={reorderEnabled}
+                          isDragging={draggedAppId === app.id}
+                          isDropTarget={dropTargetAppId === app.id}
+                          onProtectedOpen={() => {}}
+                          onEdit={(selected) => setEditingApp(selected)}
+                          onTogglePin={(selected) => void handleTogglePin(selected)}
+                          onDragStart={handleDragStart}
+                          onDragOver={handleDragOver}
+                          onDrop={(e, id) => void handleDrop(e, id)}
+                          onDragEnd={handleDragEnd}
+                        />
+                      ))}
                     </div>
                   </section>
                 ))}
@@ -810,6 +658,7 @@ export default function App() {
       {(isAddModalOpen || editingApp) && (
         <AppModal
           hasVaultKeyphrase={hasVaultKeyphrase}
+          isVaultUnlocked={inVault}
           defaultHidden={inVault}
           app={editingApp}
           categories={categories}
@@ -847,38 +696,17 @@ export default function App() {
             setCategories((prev) => [...prev, newCat]);
           }}
           onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
-        />
-      )}
-
-      {/* Hidden Vault Password Verification Gate */}
-      {pendingVaultPhrase && (
-        <VaultGateModal
-          phrase={pendingVaultPhrase}
-          onClose={() => setPendingVaultPhrase(null)}
-          onUnlocked={(hiddenApps) => {
-            setPendingVaultPhrase(null);
-            setInVault(true);
+          onVaultUnlocked={(hiddenApps) => {
             setVaultApps(hiddenApps);
-            setSearchQuery('');
           }}
-        />
-      )}
-
-      {/* Password Gate Modal for Agency / Protected Apps */}
-      {verifyingApp && (
-        <PasswordVerifyModal
-          app={verifyingApp.app}
-          purpose={verifyingApp.purpose}
-          onClose={() => setVerifyingApp(null)}
-          onVerifiedEdit={(appToEdit) => setEditingApp(appToEdit)}
         />
       )}
 
       {/* Essential Settings Modal */}
       {isSettingsOpen && (
         <SettingsModal
-          envManaged={envManaged}
           hasVaultKeyphrase={hasVaultKeyphrase}
+          hasLegacyData={hasLegacyData}
           settings={settings}
           categories={categories}
           apps={activeApps}
@@ -893,10 +721,16 @@ export default function App() {
               setVaultApps(nextVaultApps);
             }
           }}
-          onRestored={(restoredApps, restoredCats, restoredSettings) => {
+          onRestored={(restoredApps, restoredCats, restoredSettings, nextHasVault, nextHasLegacy) => {
             setApps(restoredApps);
             setCategories(restoredCats);
             setSettings(restoredSettings);
+            if (typeof nextHasVault === 'boolean') {
+              setHasVaultKeyphrase(nextHasVault);
+            }
+            if (typeof nextHasLegacy === 'boolean') {
+              setHasLegacyData(nextHasLegacy);
+            }
             if (inVault) {
               void api
                 .getVaultApps()
@@ -904,7 +738,12 @@ export default function App() {
                 .catch(() => {});
             }
           }}
-          onVaultKeyphraseConfigured={() => setHasVaultKeyphrase(true)}
+          onVaultKeyphraseConfigured={() => {
+            setHasVaultKeyphrase(true);
+            if (!inVault) {
+              void api.lockVault().catch(() => {});
+            }
+          }}
         />
       )}
       <OfflineIndicator />

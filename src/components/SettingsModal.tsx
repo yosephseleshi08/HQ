@@ -24,13 +24,13 @@ import type {
   LauncherApp,
   LauncherSettings,
 } from '../types';
-import { BrandLogo } from './LockScreen';
+import { BrandLogo } from './BrandLogo';
 
 const DEFAULT_RIDGE_LOGO_URL = 'https://i.ibb.co/8Dp46NRW/asset-17964221518582sebzodpu.jpg';
 
 interface SettingsModalProps {
-  envManaged: boolean;
   hasVaultKeyphrase: boolean;
+  hasLegacyData?: boolean;
   settings: LauncherSettings;
   categories: Category[];
   apps: LauncherApp[];
@@ -41,17 +41,23 @@ interface SettingsModalProps {
     visibleApps?: LauncherApp[],
     vaultApps?: LauncherApp[]
   ) => void;
-  onRestored: (apps: LauncherApp[], categories: Category[], settings: LauncherSettings) => void;
+  onRestored: (
+    apps: LauncherApp[],
+    categories: Category[],
+    settings: LauncherSettings,
+    hasVaultKeyphrase?: boolean,
+    hasLegacyData?: boolean
+  ) => void;
   onVaultKeyphraseConfigured: () => void;
 }
 
 type SettingsTab = 'security' | 'appearance' | 'categories' | 'backup';
 
-const AUTO_LOCK_OPTIONS = [
+const VAULT_AUTO_EXIT_OPTIONS = [
+  { label: '2 minutes', value: 2 },
   { label: '5 minutes', value: 5 },
   { label: '15 minutes', value: 15 },
   { label: '30 minutes', value: 30 },
-  { label: '60 minutes', value: 60 },
   { label: 'Manual only', value: 0 },
 ];
 
@@ -63,8 +69,8 @@ const THEME_OPTIONS: Array<{ id: AppearanceTheme; label: string; swatch: string 
 ];
 
 export function SettingsModal({
-  envManaged,
   hasVaultKeyphrase,
+  hasLegacyData = false,
   settings,
   categories,
   apps,
@@ -77,19 +83,18 @@ export function SettingsModal({
   const [activeTab, setActiveTab] = useState<SettingsTab>('security');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Password state
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [passwordMsg, setPasswordMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [savingPassword, setSavingPassword] = useState(false);
-
-  // Hidden Vault keyphrase state
-  const [vaultMasterPassword, setVaultMasterPassword] = useState('');
+  // Hidden Vault password state
+  const [currentVaultPassword, setCurrentVaultPassword] = useState('');
   const [vaultKeyphrase, setVaultKeyphrase] = useState('');
   const [showVaultKeyphrase, setShowVaultKeyphrase] = useState(false);
   const [vaultMsg, setVaultMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [savingVaultPhrase, setSavingVaultPhrase] = useState(false);
+
+  // Legacy data migration state (only shown if previous master-password data exists)
+  const [legacyPassword, setLegacyPassword] = useState('');
+  const [legacyVaultPassword, setLegacyVaultPassword] = useState('');
+  const [legacyMsg, setLegacyMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
 
   // Categories state
   const [newCatName, setNewCatName] = useState('');
@@ -115,45 +120,19 @@ export function SettingsModal({
     return () => window.removeEventListener('keydown', handleKey);
   }, [onClose]);
 
-  async function handleChangePassword(e: FormEvent) {
-    e.preventDefault();
-    setPasswordMsg(null);
-    if (newPassword.length < 8) {
-      setPasswordMsg({ type: 'err', text: 'New password must be at least 8 characters.' });
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordMsg({ type: 'err', text: 'New passwords do not match.' });
-      return;
-    }
-
-    setSavingPassword(true);
-    try {
-      await api.changePassword(currentPassword, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setPasswordMsg({ type: 'ok', text: 'Master password updated.' });
-    } catch (err) {
-      setPasswordMsg({
-        type: 'err',
-        text: err instanceof ApiError ? err.message : 'Could not update password.',
-      });
-    } finally {
-      setSavingPassword(false);
-    }
-  }
-
   async function handleSaveVaultKeyphrase(e: FormEvent) {
     e.preventDefault();
     setVaultMsg(null);
     const trimmed = vaultKeyphrase.trim();
     if (trimmed.length < 4 || trimmed.length > 128) {
-      setVaultMsg({ type: 'err', text: 'Keyphrase must be between 4 and 128 characters.' });
+      setVaultMsg({ type: 'err', text: 'Password must be between 4 and 128 characters.' });
       return;
     }
-    if (hasVaultKeyphrase && !vaultMasterPassword) {
-      setVaultMsg({ type: 'err', text: 'Enter your master password to change the keyphrase.' });
+    if (hasVaultKeyphrase && !currentVaultPassword.trim()) {
+      setVaultMsg({
+        type: 'err',
+        text: 'Enter your current Hidden Vault password to change it.',
+      });
       return;
     }
 
@@ -161,24 +140,57 @@ export function SettingsModal({
     try {
       await api.setVaultKeyphrase(
         trimmed,
-        hasVaultKeyphrase ? vaultMasterPassword : undefined
+        hasVaultKeyphrase ? currentVaultPassword : undefined
       );
       setVaultKeyphrase('');
-      setVaultMasterPassword('');
+      setCurrentVaultPassword('');
       onVaultKeyphraseConfigured();
       setVaultMsg({
         type: 'ok',
         text: hasVaultKeyphrase
-          ? 'Hidden Vault keyphrase updated.'
-          : 'Hidden Vault keyphrase saved.',
+          ? 'Hidden Vault password updated. Search it and press Enter to open.'
+          : 'Hidden Vault password saved. Search it and press Enter to open.',
       });
     } catch (err) {
       setVaultMsg({
         type: 'err',
-        text: err instanceof ApiError ? err.message : 'Unable to save Hidden Vault keyphrase.',
+        text: err instanceof ApiError ? err.message : 'Unable to save Hidden Vault password.',
       });
     } finally {
       setSavingVaultPhrase(false);
+    }
+  }
+
+  async function handleMigrateLegacy(e: FormEvent) {
+    e.preventDefault();
+    setLegacyMsg(null);
+    if (!legacyPassword) {
+      setLegacyMsg({ type: 'err', text: 'Enter your previous master password.' });
+      return;
+    }
+    setMigratingLegacy(true);
+    try {
+      const migrated = await api.migrateLegacyData(
+        legacyPassword,
+        legacyVaultPassword.trim() || undefined
+      );
+      setLegacyPassword('');
+      setLegacyVaultPassword('');
+      onRestored(
+        migrated.apps,
+        migrated.categories,
+        migrated.settings,
+        migrated.hasVaultKeyphrase,
+        migrated.hasLegacyData
+      );
+      setLegacyMsg({ type: 'ok', text: 'Previous applications imported successfully.' });
+    } catch (err) {
+      setLegacyMsg({
+        type: 'err',
+        text: err instanceof ApiError ? err.message : 'Unable to migrate previous data.',
+      });
+    } finally {
+      setMigratingLegacy(false);
     }
   }
 
@@ -467,103 +479,10 @@ export function SettingsModal({
           {/* SECURITY TAB */}
           {activeTab === 'security' && (
             <div className="space-y-8">
-              <section className="space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold">Auto-Lock Timer</h3>
-                  <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                    Automatically lock Yosi HQ after a period of inactivity.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {AUTO_LOCK_OPTIONS.map((opt) => {
-                    const selected = settings.autoLockMinutes === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => handleUpdateSettings({ autoLockMinutes: opt.value })}
-                        className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                          selected
-                            ? 'border-[var(--rhq-accent)] bg-[var(--rhq-accent-soft)] text-[var(--rhq-text)]'
-                            : 'border-[var(--rhq-border)] bg-[var(--rhq-bg)] text-[var(--rhq-text-secondary)] hover:border-[var(--rhq-border-hover)]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <div className="border-t border-[var(--rhq-border)]" />
-
-              <section className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold">Change Master Password</h3>
-                  <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                    {envManaged
-                      ? 'Master password is managed by server environment configuration.'
-                      : 'Update the password required to unlock your launcher.'}
-                  </p>
-                </div>
-
-                {!envManaged && (
-                  <form onSubmit={handleChangePassword} className="space-y-3 max-w-sm">
-                    <input
-                      type="password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="Current password"
-                      required
-                      autoComplete="current-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="New password (min 8 characters)"
-                      required
-                      autoComplete="new-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Confirm new password"
-                      required
-                      autoComplete="new-password"
-                      className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
-                    />
-
-                    {passwordMsg && (
-                      <p
-                        className={`text-xs font-medium ${
-                          passwordMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
-                        }`}
-                      >
-                        {passwordMsg.text}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={savingPassword}
-                      className="px-4 py-2 rounded-lg bg-[var(--rhq-accent)] hover:bg-[var(--rhq-accent-hover)] text-[var(--rhq-accent-text)] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-                    >
-                      {savingPassword ? 'Updating...' : 'Update password'}
-                    </button>
-                  </form>
-                )}
-              </section>
-
-              <div className="border-t border-[var(--rhq-border)]" />
-
               <section className="space-y-4">
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Hidden Vault Keyphrase</h3>
+                    <h3 className="text-sm font-semibold">Hidden Vault Password</h3>
                     <span
                       className={`text-xs font-medium ${
                         hasVaultKeyphrase ? 'text-emerald-400' : 'text-[var(--rhq-text-muted)]'
@@ -573,7 +492,7 @@ export function SettingsModal({
                     </span>
                   </div>
                   <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
-                    Type this secret keyphrase in the search bar and submit to verify your password and open the Hidden Vault.
+                    Normal apps open directly with no password. Type this unique password in the search bar and press Enter to open your Hidden Vault.
                   </p>
                 </div>
 
@@ -581,11 +500,11 @@ export function SettingsModal({
                   {hasVaultKeyphrase && (
                     <input
                       type="password"
-                      value={vaultMasterPassword}
-                      onChange={(e) => setVaultMasterPassword(e.target.value)}
-                      placeholder="Current master password"
+                      value={currentVaultPassword}
+                      onChange={(e) => setCurrentVaultPassword(e.target.value)}
+                      placeholder="Current Hidden Vault password"
                       required
-                      autoComplete="current-password"
+                      autoComplete="off"
                       className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
                     />
                   )}
@@ -597,8 +516,8 @@ export function SettingsModal({
                       onChange={(e) => setVaultKeyphrase(e.target.value)}
                       placeholder={
                         hasVaultKeyphrase
-                          ? 'New secret keyphrase (min 4 characters)'
-                          : 'Create secret keyphrase (min 4 characters)'
+                          ? 'New unique password (min 4 characters)'
+                          : 'Create unique password (min 4 characters)'
                       }
                       required
                       autoComplete="off"
@@ -607,7 +526,7 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setShowVaultKeyphrase((prev) => !prev)}
-                      aria-label={showVaultKeyphrase ? 'Hide keyphrase' : 'Show keyphrase'}
+                      aria-label={showVaultKeyphrase ? 'Hide password' : 'Show password'}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--rhq-text-muted)] hover:text-[var(--rhq-text)] cursor-pointer"
                     >
                       {showVaultKeyphrase ? (
@@ -636,11 +555,94 @@ export function SettingsModal({
                     {savingVaultPhrase
                       ? 'Saving...'
                       : hasVaultKeyphrase
-                        ? 'Update keyphrase'
-                        : 'Save keyphrase'}
+                        ? 'Update vault password'
+                        : 'Save vault password'}
                   </button>
                 </form>
               </section>
+
+              <div className="border-t border-[var(--rhq-border)]" />
+
+              <section className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Hidden Vault Auto-Return</h3>
+                  <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
+                    Automatically exit the Hidden Vault and return to the main page after inactivity. Your main launcher never locks.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {VAULT_AUTO_EXIT_OPTIONS.map((opt) => {
+                    const selected = settings.autoLockMinutes === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleUpdateSettings({ autoLockMinutes: opt.value })}
+                        className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          selected
+                            ? 'border-[var(--rhq-accent)] bg-[var(--rhq-accent-soft)] text-[var(--rhq-text)]'
+                            : 'border-[var(--rhq-border)] bg-[var(--rhq-bg)] text-[var(--rhq-text-secondary)] hover:border-[var(--rhq-border-hover)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {hasLegacyData && (
+                <>
+                  <div className="border-t border-[var(--rhq-border)]" />
+                  <section className="space-y-3">
+                    <div>
+                      <h3 className="text-sm font-semibold">Import Previous Saved Apps</h3>
+                      <p className="text-xs text-[var(--rhq-text-secondary)] mt-0.5">
+                        We detected apps saved under the previous master-password setup. Enter that old password once to bring them over.
+                      </p>
+                    </div>
+                    <form onSubmit={handleMigrateLegacy} className="space-y-3 max-w-sm">
+                      <input
+                        type="password"
+                        value={legacyPassword}
+                        onChange={(e) => setLegacyPassword(e.target.value)}
+                        placeholder="Previous master password"
+                        required
+                        autoComplete="off"
+                        className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                      />
+                      <input
+                        type="password"
+                        value={legacyVaultPassword}
+                        onChange={(e) => setLegacyVaultPassword(e.target.value)}
+                        placeholder={
+                          hasVaultKeyphrase
+                            ? 'Current vault password (only if importing hidden apps)'
+                            : 'New vault password for hidden apps (optional)'
+                        }
+                        autoComplete="off"
+                        className="w-full h-10 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] px-3 text-sm text-[var(--rhq-text)] placeholder:text-[var(--rhq-text-muted)] focus:outline-none focus:border-[var(--rhq-accent)]"
+                      />
+                      {legacyMsg && (
+                        <p
+                          className={`text-xs font-medium ${
+                            legacyMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {legacyMsg.text}
+                        </p>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={migratingLegacy}
+                        className="px-4 py-2 rounded-lg border border-[var(--rhq-border)] bg-[var(--rhq-bg)] hover:border-[var(--rhq-border-hover)] text-xs font-semibold text-[var(--rhq-text)] transition-colors disabled:opacity-60 cursor-pointer"
+                      >
+                        {migratingLegacy ? 'Importing...' : 'Import previous apps'}
+                      </button>
+                    </form>
+                  </section>
+                </>
+              )}
             </div>
           )}
 

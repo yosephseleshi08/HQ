@@ -36,6 +36,7 @@ export interface AuthStatus {
   initialized: boolean;
   authenticated: boolean;
   envManaged: boolean;
+  hasLegacyData?: boolean;
   brandLogo?: string;
   appearance?: AppearanceTheme;
 }
@@ -45,4 +46,5 @@ export interface DashboardPayload {
   categories: Category[];
   settings: LauncherSettings;
   hasVaultKeyphrase: boolean;
+  hasLegacyData?: boolean;
 }

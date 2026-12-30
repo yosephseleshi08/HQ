@@ -24,7 +24,8 @@ export const DEFAULT_BRAND_LOGO =
   'https://i.ibb.co/8Dp46NRW/asset-17964221518582sebzodpu.jpg';
 
 export const DEFAULT_SETTINGS: LauncherSettings = {
-  autoLockMinutes: 15,
+  // Controls inactivity auto-exit timer for the Hidden Vault only (minutes; 0 = manual only)
+  autoLockMinutes: 5,
   appearance: 'obsidian',
   gridDensity: 'comfortable',
   brandLogo: DEFAULT_BRAND_LOGO,
@@ -38,7 +39,7 @@ export class ApiError extends Error {
   }
 }
 
-interface SecurityMetaRecord {
+interface LegacySecurityMetaRecord {
   id: 'security';
   passwordHash: string;
   vaultKeyphraseHash: string | null;
@@ -47,8 +48,28 @@ interface SecurityMetaRecord {
   appearance: AppearanceTheme;
 }
 
-interface VaultRecord {
-  id: 'visible' | 'hidden';
+interface VaultSecurityRecord {
+  id: 'vault_security';
+  vaultPasswordHash: string;
+  wrappedVaultDek: WrappedDek;
+  brandLogo: string;
+  appearance: AppearanceTheme;
+}
+
+interface LegacyMigratedRecord {
+  id: 'legacy_migrated';
+  migratedAt: string;
+}
+
+type MetaRecord = LegacySecurityMetaRecord | VaultSecurityRecord | LegacyMigratedRecord;
+
+interface VisibleOpenRecord {
+  id: 'visible_open';
+  data: VisibleVaultData;
+}
+
+interface EncryptedVaultRecord {
+  id: 'visible' | 'hidden' | 'hidden_v2';
   payload: EncryptedPayload;
 }
 
@@ -67,12 +88,12 @@ const DB_VERSION = 1;
 const STORE_META = 'meta';
 const STORE_VAULT = 'vault';
 
-// Held strictly in JS memory so refreshing/reopening always shows the Master Password lock screen
-let activeDek: CryptoKey | null = null;
-let vaultUnlocked = false;
+// Held strictly in JS memory so refreshing/reopening always returns to the open main page
+// and keeps the Hidden Vault locked until its unique password is entered.
+let activeVaultDek: CryptoKey | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
-// Client-side rate limit tracking for failed password attempts in current session
+// Rate-limit tracking for explicit password changes / migrations
 let failedAttempts = 0;
 let lockUntilMs = 0;
 
@@ -81,8 +102,11 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
 }
 
 export function clearSessionToken() {
-  activeDek = null;
-  vaultUnlocked = false;
+  activeVaultDek = null;
+}
+
+export function isVaultUnlockedNow(): boolean {
+  return Boolean(activeVaultDek);
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -140,12 +164,11 @@ async function requestPersistentStorage() {
   }
 }
 
-function requireDek(): CryptoKey {
-  if (!activeDek) {
-    unauthorizedHandler?.();
-    throw new ApiError('Session locked. Enter your master password.', 401);
+function requireVaultDek(): CryptoKey {
+  if (!activeVaultDek) {
+    throw new ApiError('Hidden Vault is locked. Search your vault password to unlock it.', 403);
   }
-  return activeDek;
+  return activeVaultDek;
 }
 
 function checkAttemptThrottle() {
@@ -255,7 +278,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAgencyId,
       description: 'Client outreach and studio CRM workspace',
       isPinned: true,
-      requirePassword: true,
       iconValue: '#3B82F6',
     },
     {
@@ -264,7 +286,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAgencyId,
       description: 'Central operations portal for Ridge Creative',
       isPinned: true,
-      requirePassword: true,
       iconValue: '#6366F1',
     },
     {
@@ -273,7 +294,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAgencyId,
       description: 'Lead sheets and prospect data utility',
       isPinned: false,
-      requirePassword: true,
       iconValue: '#10B981',
     },
     {
@@ -282,7 +302,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catMediaId,
       description: 'Video streaming and creator channels',
       isPinned: false,
-      requirePassword: false,
       iconValue: '#EF4444',
     },
     {
@@ -291,7 +310,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catMediaId,
       description: 'Visual feed and direct messages',
       isPinned: false,
-      requirePassword: false,
       iconValue: '#EC4899',
     },
     {
@@ -300,7 +318,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAiId,
       description: 'Google Gemini workspace',
       isPinned: true,
-      requirePassword: false,
       iconValue: '#4C8BF5',
     },
     {
@@ -309,7 +326,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAiId,
       description: 'DeepSeek reasoning assistant',
       isPinned: false,
-      requirePassword: false,
       iconValue: '#38BDF8',
     },
     {
@@ -318,7 +334,6 @@ function buildStarterVisibleData(): VisibleVaultData {
       categoryId: catAiId,
       description: 'OpenAI ChatGPT workspace',
       isPinned: false,
-      requirePassword: false,
       iconValue: '#14B8A6',
     },
   ];
@@ -332,7 +347,7 @@ function buildStarterVisibleData(): VisibleVaultData {
     categoryId: item.categoryId,
     description: item.description,
     isPinned: item.isPinned,
-    requirePassword: item.requirePassword,
+    requirePassword: false,
     isHidden: false,
     sortOrder: idx,
     createdAt: now,
@@ -346,282 +361,289 @@ function buildStarterVisibleData(): VisibleVaultData {
   };
 }
 
-async function readVisibleData(dek: CryptoKey): Promise<VisibleVaultData> {
-  const rec = await idbGet<VaultRecord>(STORE_VAULT, 'visible');
-  if (!rec) {
+async function readVisibleData(): Promise<VisibleVaultData> {
+  const rec = await idbGet<VisibleOpenRecord>(STORE_VAULT, 'visible_open');
+  if (!rec?.data) {
     const starter = buildStarterVisibleData();
-    await writeVisibleData(dek, starter);
+    await writeVisibleData(starter);
     return starter;
   }
-  return decryptJson<VisibleVaultData>(dek, rec.payload);
+  return rec.data;
 }
 
-async function writeVisibleData(dek: CryptoKey, data: VisibleVaultData): Promise<void> {
-  const payload = await encryptJson(dek, data);
-  await idbPut<VaultRecord>(STORE_VAULT, { id: 'visible', payload });
+async function writeVisibleData(data: VisibleVaultData): Promise<void> {
+  await idbPut<VisibleOpenRecord>(STORE_VAULT, { id: 'visible_open', data });
 }
 
-async function readHiddenData(dek: CryptoKey): Promise<HiddenVaultData> {
-  const rec = await idbGet<VaultRecord>(STORE_VAULT, 'hidden');
+async function readHiddenData(vaultDek: CryptoKey): Promise<HiddenVaultData> {
+  const rec = await idbGet<EncryptedVaultRecord>(STORE_VAULT, 'hidden_v2');
   if (!rec) {
     const initial: HiddenVaultData = { apps: [] };
-    await writeHiddenData(dek, initial);
+    await writeHiddenData(vaultDek, initial);
     return initial;
   }
-  return decryptJson<HiddenVaultData>(dek, rec.payload);
+  return decryptJson<HiddenVaultData>(vaultDek, rec.payload);
 }
 
-async function writeHiddenData(dek: CryptoKey, data: HiddenVaultData): Promise<void> {
-  const payload = await encryptJson(dek, data);
-  await idbPut<VaultRecord>(STORE_VAULT, { id: 'hidden', payload });
+async function writeHiddenData(vaultDek: CryptoKey, data: HiddenVaultData): Promise<void> {
+  const payload = await encryptJson(vaultDek, data);
+  await idbPut<EncryptedVaultRecord>(STORE_VAULT, { id: 'hidden_v2', payload });
+}
+
+async function checkHasLegacyData(): Promise<boolean> {
+  const [legacySec, migrated] = await Promise.all([
+    idbGet<LegacySecurityMetaRecord>(STORE_META, 'security'),
+    idbGet<LegacyMigratedRecord>(STORE_META, 'legacy_migrated'),
+  ]);
+  return Boolean(legacySec?.passwordHash && !migrated);
+}
+
+function sortApps(list: LauncherApp[]): LauncherApp[] {
+  return [...list].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)
+  );
 }
 
 export const api = {
   getAuthStatus: async (): Promise<AuthStatus> => {
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
+    const [visible, hasLegacyData] = await Promise.all([
+      readVisibleData(),
+      checkHasLegacyData(),
+    ]);
     return {
-      initialized: Boolean(sec?.passwordHash),
-      authenticated: Boolean(activeDek),
+      initialized: true,
+      authenticated: true,
       envManaged: false,
-      brandLogo: sec ? sec.brandLogo : DEFAULT_BRAND_LOGO,
-      appearance: sec?.appearance || DEFAULT_SETTINGS.appearance,
+      hasLegacyData,
+      brandLogo: visible.settings.brandLogo,
+      appearance: visible.settings.appearance,
     };
-  },
-
-  setupMasterPassword: async (
-    password: string
-  ): Promise<{ settings: LauncherSettings }> => {
-    if (password.length < 8 || password.length > 128) {
-      throw new ApiError('Master password must be between 8 and 128 characters.', 400);
-    }
-
-    const existing = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (existing?.passwordHash) {
-      throw new ApiError('Master password is already configured.', 409);
-    }
-
-    await requestPersistentStorage();
-
-    const passwordHash = await hashSecret(password);
-    const dek = await generateDataEncryptionKey();
-    const wrappedDek = await wrapDek(dek, password);
-    const starterVisible = buildStarterVisibleData();
-
-    await writeVisibleData(dek, starterVisible);
-    await writeHiddenData(dek, { apps: [] });
-    await idbPut<SecurityMetaRecord>(STORE_META, {
-      id: 'security',
-      passwordHash,
-      vaultKeyphraseHash: null,
-      wrappedDek,
-      brandLogo: starterVisible.settings.brandLogo,
-      appearance: starterVisible.settings.appearance,
-    });
-
-    activeDek = dek;
-    vaultUnlocked = false;
-    resetFailedAttempts();
-
-    return { settings: starterVisible.settings };
-  },
-
-  login: async (password: string): Promise<{ settings: LauncherSettings }> => {
-    checkAttemptThrottle();
-    if (!password) {
-      throw new ApiError('Please enter your master password.', 400);
-    }
-
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (!sec?.passwordHash) {
-      throw new ApiError('Master password has not been set up yet.', 400);
-    }
-
-    const ok = await verifySecret(password, sec.passwordHash);
-    if (!ok) {
-      recordFailedAttempt();
-      throw new ApiError('Incorrect master password.', 401);
-    }
-
-    let dek: CryptoKey;
-    try {
-      dek = await unwrapDek(sec.wrappedDek, password);
-    } catch {
-      recordFailedAttempt();
-      throw new ApiError('Incorrect master password.', 401);
-    }
-
-    resetFailedAttempts();
-    await requestPersistentStorage();
-    activeDek = dek;
-    vaultUnlocked = false;
-
-    const visible = await readVisibleData(dek);
-    return { settings: visible.settings };
-  },
-
-  lock: async (): Promise<void> => {
-    activeDek = null;
-    vaultUnlocked = false;
-  },
-
-  verifyPassword: async (password: string): Promise<{ verified: boolean }> => {
-    requireDek();
-    checkAttemptThrottle();
-    if (!password) {
-      throw new ApiError('Please enter your master password.', 400);
-    }
-
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (!sec?.passwordHash || !(await verifySecret(password, sec.passwordHash))) {
-      recordFailedAttempt();
-      throw new ApiError('Incorrect master password.', 401);
-    }
-
-    resetFailedAttempts();
-    return { verified: true };
-  },
-
-  changePassword: async (
-    currentPassword: string,
-    newPassword: string
-  ): Promise<{ ok: boolean }> => {
-    const dek = requireDek();
-    checkAttemptThrottle();
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      throw new ApiError('New master password must be between 8 and 128 characters.', 400);
-    }
-
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (!sec?.passwordHash || !(await verifySecret(currentPassword, sec.passwordHash))) {
-      recordFailedAttempt();
-      throw new ApiError('Current password is incorrect.', 401);
-    }
-
-    resetFailedAttempts();
-    const nextHash = await hashSecret(newPassword);
-    const nextWrappedDek = await wrapDek(dek, newPassword);
-
-    await idbPut<SecurityMetaRecord>(STORE_META, {
-      ...sec,
-      passwordHash: nextHash,
-      wrappedDek: nextWrappedDek,
-    });
-
-    return { ok: true };
   },
 
   setVaultKeyphrase: async (
-    keyphrase: string,
-    currentPassword?: string
+    newPassword: string,
+    currentVaultPassword?: string
   ): Promise<{ hasVaultKeyphrase: boolean }> => {
-    requireDek();
-    const trimmed = keyphrase.trim();
+    const trimmed = newPassword.trim();
     if (trimmed.length < 4 || trimmed.length > 128) {
-      throw new ApiError('Vault keyphrase must be between 4 and 128 characters.', 400);
+      throw new ApiError('Hidden Vault password must be between 4 and 128 characters.', 400);
     }
 
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (!sec) {
-      throw new ApiError('Master password must be set up first.', 400);
-    }
+    await requestPersistentStorage();
+    const existing = await idbGet<VaultSecurityRecord>(STORE_META, 'vault_security');
 
-    if (sec.vaultKeyphraseHash) {
+    if (existing?.vaultPasswordHash) {
       checkAttemptThrottle();
-      if (!currentPassword || !(await verifySecret(currentPassword, sec.passwordHash))) {
+      const cur = (currentVaultPassword || '').trim();
+      if (!cur || !(await verifySecret(cur, existing.vaultPasswordHash))) {
         recordFailedAttempt();
-        throw new ApiError(
-          'Enter your current master password to change the Vault keyphrase.',
-          401
-        );
+        throw new ApiError('Current Hidden Vault password is incorrect.', 401);
       }
+
+      let vaultDek: CryptoKey;
+      try {
+        vaultDek = await unwrapDek(existing.wrappedVaultDek, cur);
+      } catch {
+        recordFailedAttempt();
+        throw new ApiError('Current Hidden Vault password is incorrect.', 401);
+      }
+
       resetFailedAttempts();
+      const nextHash = await hashSecret(trimmed);
+      const nextWrapped = await wrapDek(vaultDek, trimmed);
+
+      await idbPut<MetaRecord>(STORE_META, {
+        ...existing,
+        vaultPasswordHash: nextHash,
+        wrappedVaultDek: nextWrapped,
+      });
+
+      activeVaultDek = vaultDek;
+      return { hasVaultKeyphrase: true };
     }
 
-    const nextKeyHash = await hashSecret(trimmed);
-    await idbPut<SecurityMetaRecord>(STORE_META, {
-      ...sec,
-      vaultKeyphraseHash: nextKeyHash,
+    const visible = await readVisibleData();
+    const vaultDek = await generateDataEncryptionKey();
+    const nextHash = await hashSecret(trimmed);
+    const wrappedVaultDek = await wrapDek(vaultDek, trimmed);
+
+    await writeHiddenData(vaultDek, { apps: [] });
+    await idbPut<MetaRecord>(STORE_META, {
+      id: 'vault_security',
+      vaultPasswordHash: nextHash,
+      wrappedVaultDek,
+      brandLogo: visible.settings.brandLogo,
+      appearance: visible.settings.appearance,
     });
 
+    activeVaultDek = vaultDek;
+    resetFailedAttempts();
     return { hasVaultKeyphrase: true };
   },
 
-  checkVaultKeyphrase: async (phrase: string): Promise<{ matched: boolean }> => {
-    requireDek();
-    const trimmed = phrase.trim();
-    if (!trimmed) return { matched: false };
+  // Directly verifies the unique vault password entered in the search bar and unlocks the vault.
+  // Returns null when the input is simply a normal search term so nothing about the vault leaks.
+  unlockVaultByPassword: async (
+    rawPassword: string
+  ): Promise<{ apps: LauncherApp[] } | null> => {
+    const trimmed = rawPassword.trim();
+    if (!trimmed) return null;
 
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (!sec?.vaultKeyphraseHash) return { matched: false };
+    const sec = await idbGet<VaultSecurityRecord>(STORE_META, 'vault_security');
+    if (!sec?.vaultPasswordHash) return null;
 
-    const matched = await verifySecret(trimmed, sec.vaultKeyphraseHash);
-    return { matched };
+    const matched = await verifySecret(trimmed, sec.vaultPasswordHash);
+    if (!matched) return null;
+
+    try {
+      const vaultDek = await unwrapDek(sec.wrappedVaultDek, trimmed);
+      activeVaultDek = vaultDek;
+      resetFailedAttempts();
+      const hidden = await readHiddenData(vaultDek);
+      return { apps: sortApps(hidden.apps) };
+    } catch {
+      return null;
+    }
   },
 
-  unlockVault: async (phrase: string, password: string): Promise<{ apps: LauncherApp[] }> => {
-    const dek = requireDek();
+  // Strict unlock helper used when saving a hidden app from the main page while vault is locked.
+  unlockVaultStrict: async (rawPassword: string): Promise<{ apps: LauncherApp[] }> => {
     checkAttemptThrottle();
-    const trimmed = phrase.trim();
-
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    if (
-      !sec?.vaultKeyphraseHash ||
-      !trimmed ||
-      !(await verifySecret(trimmed, sec.vaultKeyphraseHash))
-    ) {
-      recordFailedAttempt();
-      throw new ApiError('Invalid vault keyphrase.', 403);
+    const trimmed = rawPassword.trim();
+    if (!trimmed) {
+      throw new ApiError('Enter your Hidden Vault password.', 400);
     }
 
-    if (!password || !(await verifySecret(password, sec.passwordHash))) {
+    const result = await api.unlockVaultByPassword(trimmed);
+    if (!result) {
       recordFailedAttempt();
-      throw new ApiError('Incorrect master password.', 401);
+      throw new ApiError('Incorrect Hidden Vault password.', 401);
     }
-
-    resetFailedAttempts();
-    vaultUnlocked = true;
-    const hidden = await readHiddenData(dek);
-    return {
-      apps: [...hidden.apps].sort(
-        (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)
-      ),
-    };
+    return result;
   },
 
   lockVault: async (): Promise<{ ok: boolean }> => {
-    vaultUnlocked = false;
+    activeVaultDek = null;
     return { ok: true };
   },
 
   getVaultApps: async (): Promise<{ apps: LauncherApp[] }> => {
-    const dek = requireDek();
-    if (!vaultUnlocked) {
-      throw new ApiError('Hidden Vault is locked.', 403);
+    const vaultDek = requireVaultDek();
+    const hidden = await readHiddenData(vaultDek);
+    return { apps: sortApps(hidden.apps) };
+  },
+
+  // Allows users upgrading from the previous master-password version to recover saved apps
+  // without forcing a first-wall password screen on everyone.
+  migrateLegacyData: async (
+    oldMasterPassword: string,
+    newVaultPassword?: string
+  ): Promise<DashboardPayload> => {
+    checkAttemptThrottle();
+    const legacySec = await idbGet<LegacySecurityMetaRecord>(STORE_META, 'security');
+    if (!legacySec?.passwordHash) {
+      throw new ApiError('No previous master-password data found.', 404);
     }
-    const hidden = await readHiddenData(dek);
+
+    if (!oldMasterPassword || !(await verifySecret(oldMasterPassword, legacySec.passwordHash))) {
+      recordFailedAttempt();
+      throw new ApiError('Previous master password is incorrect.', 401);
+    }
+
+    let legacyDek: CryptoKey;
+    try {
+      legacyDek = await unwrapDek(legacySec.wrappedDek, oldMasterPassword);
+    } catch {
+      recordFailedAttempt();
+      throw new ApiError('Previous master password is incorrect.', 401);
+    }
+
+    resetFailedAttempts();
+    const [legacyVisibleRec, legacyHiddenRec] = await Promise.all([
+      idbGet<EncryptedVaultRecord>(STORE_VAULT, 'visible'),
+      idbGet<EncryptedVaultRecord>(STORE_VAULT, 'hidden'),
+    ]);
+
+    const currentVisible = await readVisibleData();
+    let nextVisible = currentVisible;
+    if (legacyVisibleRec) {
+      const decVisible = await decryptJson<VisibleVaultData>(legacyDek, legacyVisibleRec.payload);
+      nextVisible = {
+        apps: decVisible.apps.map((a) => ({ ...a, requirePassword: false, isHidden: false })),
+        categories: decVisible.categories,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...decVisible.settings,
+          autoLockMinutes: DEFAULT_SETTINGS.autoLockMinutes,
+        },
+      };
+      await writeVisibleData(nextVisible);
+    }
+
+    let hasVaultKeyphrase = Boolean(
+      (await idbGet<VaultSecurityRecord>(STORE_META, 'vault_security'))?.vaultPasswordHash
+    );
+
+    if (legacyHiddenRec) {
+      const decHidden = await decryptJson<HiddenVaultData>(legacyDek, legacyHiddenRec.payload);
+      if (decHidden.apps.length > 0) {
+        const candidatePass = (newVaultPassword || '').trim();
+        if (!activeVaultDek) {
+          if (!hasVaultKeyphrase) {
+            const secret = candidatePass.length >= 4 ? candidatePass : oldMasterPassword;
+            await api.setVaultKeyphrase(secret);
+            hasVaultKeyphrase = true;
+          } else if (candidatePass) {
+            await api.unlockVaultStrict(candidatePass);
+          } else {
+            throw new ApiError(
+              'Enter your current Hidden Vault password to import legacy hidden apps.',
+              400
+            );
+          }
+        }
+        const existingHidden = await readHiddenData(activeVaultDek!);
+        const existingIds = new Set(existingHidden.apps.map((a) => a.id));
+        const merged = [
+          ...existingHidden.apps,
+          ...decHidden.apps.filter((a) => !existingIds.has(a.id)),
+        ];
+        await writeHiddenData(activeVaultDek!, { apps: merged });
+      }
+    }
+
+    await idbPut<MetaRecord>(STORE_META, {
+      id: 'legacy_migrated',
+      migratedAt: new Date().toISOString(),
+    });
+
     return {
-      apps: [...hidden.apps].sort(
-        (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)
+      apps: sortApps(nextVisible.apps),
+      categories: [...nextVisible.categories].sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)
       ),
+      settings: nextVisible.settings,
+      hasVaultKeyphrase,
+      hasLegacyData: false,
     };
   },
 
   getDashboard: async (): Promise<DashboardPayload> => {
-    const dek = requireDek();
-    const [visible, sec] = await Promise.all([
-      readVisibleData(dek),
-      idbGet<SecurityMetaRecord>(STORE_META, 'security'),
+    await requestPersistentStorage();
+    const [visible, vaultSec, hasLegacyData] = await Promise.all([
+      readVisibleData(),
+      idbGet<VaultSecurityRecord>(STORE_META, 'vault_security'),
+      checkHasLegacyData(),
     ]);
 
     return {
-      apps: [...visible.apps].sort(
-        (a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)
-      ),
+      apps: sortApps(visible.apps),
       categories: [...visible.categories].sort(
         (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)
       ),
       settings: visible.settings,
-      hasVaultKeyphrase: Boolean(sec?.vaultKeyphraseHash),
+      hasVaultKeyphrase: Boolean(vaultSec?.vaultPasswordHash),
+      hasLegacyData,
     };
   },
 
@@ -655,7 +677,6 @@ export const api = {
     requirePassword?: boolean;
     isHidden?: boolean;
   }): Promise<{ app: LauncherApp }> => {
-    const dek = requireDek();
     const name = payload.name.trim();
     if (!name || name.length > 80) {
       throw new ApiError('Application name must be between 1 and 80 characters.', 400);
@@ -667,13 +688,10 @@ export const api = {
     const description = payload.description.trim().slice(0, 240);
     const isHidden = Boolean(payload.isHidden);
     const isPinned = Boolean(payload.isPinned);
-    const requirePassword = isHidden ? false : Boolean(payload.requirePassword);
 
+    let vaultDek: CryptoKey | null = null;
     if (isHidden) {
-      const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-      if (!sec?.vaultKeyphraseHash) {
-        throw new ApiError('Configure a Hidden Vault keyphrase first.', 400);
-      }
+      vaultDek = requireVaultDek();
     }
 
     let { iconType, iconValue } = sanitizeIconInput(payload.iconType, payload.iconValue);
@@ -684,7 +702,7 @@ export const api = {
       }
     }
 
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     const validCatIds = new Set(visible.categories.map((c) => c.id));
     const categoryId =
       payload.categoryId && validCatIds.has(payload.categoryId) ? payload.categoryId : null;
@@ -692,8 +710,8 @@ export const api = {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
 
-    if (isHidden) {
-      const hidden = await readHiddenData(dek);
+    if (isHidden && vaultDek) {
+      const hidden = await readHiddenData(vaultDek);
       const sortOrder = hidden.apps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
       const app: LauncherApp = {
         id,
@@ -710,7 +728,7 @@ export const api = {
         createdAt: now,
         updatedAt: now,
       };
-      await writeHiddenData(dek, { apps: [...hidden.apps, app] });
+      await writeHiddenData(vaultDek, { apps: [...hidden.apps, app] });
       return { app };
     } else {
       const sortOrder = visible.apps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
@@ -723,13 +741,13 @@ export const api = {
         categoryId,
         description,
         isPinned,
-        requirePassword,
+        requirePassword: false,
         isHidden: false,
         sortOrder,
         createdAt: now,
         updatedAt: now,
       };
-      await writeVisibleData(dek, { ...visible, apps: [...visible.apps, app] });
+      await writeVisibleData({ ...visible, apps: [...visible.apps, app] });
       return { app };
     }
   },
@@ -749,18 +767,22 @@ export const api = {
       refreshFavicon?: boolean;
     }
   ): Promise<{ app: LauncherApp }> => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
-    const hidden = await readHiddenData(dek);
-
+    const visible = await readVisibleData();
     const visibleExisting = visible.apps.find((a) => a.id === id);
-    const hiddenExisting = hidden.apps.find((a) => a.id === id);
+
+    let hidden: HiddenVaultData | null = null;
+    let hiddenExisting: LauncherApp | undefined;
+    if (activeVaultDek) {
+      hidden = await readHiddenData(activeVaultDek);
+      hiddenExisting = hidden.apps.find((a) => a.id === id);
+    }
+
     const existing = visibleExisting || hiddenExisting;
     if (!existing) {
+      if (!activeVaultDek) {
+        throw new ApiError('Application not found or Hidden Vault is locked.', 404);
+      }
       throw new ApiError('Application not found.', 404);
-    }
-    if (existing.isHidden && !vaultUnlocked) {
-      throw new ApiError('Hidden Vault is locked.', 403);
     }
 
     const name = payload.name.trim();
@@ -775,13 +797,9 @@ export const api = {
     const isPinned = Boolean(payload.isPinned);
     const nextHidden =
       typeof payload.isHidden === 'boolean' ? payload.isHidden : existing.isHidden;
-    const requirePassword = nextHidden ? false : Boolean(payload.requirePassword);
 
-    if (nextHidden && !existing.isHidden) {
-      const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-      if (!sec?.vaultKeyphraseHash) {
-        throw new ApiError('Configure a Hidden Vault keyphrase first.', 400);
-      }
+    if ((existing.isHidden || nextHidden) && !activeVaultDek) {
+      throw new ApiError('Unlock your Hidden Vault to move or edit hidden apps.', 403);
     }
 
     const validCatIds = new Set(visible.categories.map((c) => c.id));
@@ -809,39 +827,40 @@ export const api = {
       categoryId,
       description,
       isPinned,
-      requirePassword,
+      requirePassword: false,
       isHidden: nextHidden,
       updatedAt: new Date().toISOString(),
     };
 
     if (existing.isHidden === nextHidden) {
-      if (nextHidden) {
-        await writeHiddenData(dek, {
+      if (nextHidden && activeVaultDek && hidden) {
+        await writeHiddenData(activeVaultDek, {
           apps: hidden.apps.map((a) => (a.id === id ? updated : a)),
         });
       } else {
-        await writeVisibleData(dek, {
+        await writeVisibleData({
           ...visible,
           apps: visible.apps.map((a) => (a.id === id ? updated : a)),
         });
       }
-    } else if (nextHidden) {
+    } else if (nextHidden && activeVaultDek) {
+      const currentHidden = hidden || (await readHiddenData(activeVaultDek));
       const nextSortOrder =
-        hidden.apps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
-      await writeVisibleData(dek, {
+        currentHidden.apps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
+      await writeVisibleData({
         ...visible,
         apps: visible.apps.filter((a) => a.id !== id),
       });
-      await writeHiddenData(dek, {
-        apps: [...hidden.apps, { ...updated, sortOrder: nextSortOrder }],
+      await writeHiddenData(activeVaultDek, {
+        apps: [...currentHidden.apps, { ...updated, sortOrder: nextSortOrder }],
       });
-    } else {
+    } else if (activeVaultDek && hidden) {
       const nextSortOrder =
         visible.apps.reduce((max, a) => Math.max(max, a.sortOrder), -1) + 1;
-      await writeHiddenData(dek, {
+      await writeHiddenData(activeVaultDek, {
         apps: hidden.apps.filter((a) => a.id !== id),
       });
-      await writeVisibleData(dek, {
+      await writeVisibleData({
         ...visible,
         apps: [...visible.apps, { ...updated, sortOrder: nextSortOrder }],
       });
@@ -851,22 +870,19 @@ export const api = {
   },
 
   togglePinApp: async (id: string): Promise<{ isPinned: boolean }> => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     const visIdx = visible.apps.findIndex((a) => a.id === id);
     if (visIdx !== -1) {
       const nextPinned = !visible.apps[visIdx].isPinned;
       const nextApps = visible.apps.map((a) =>
         a.id === id ? { ...a, isPinned: nextPinned, updatedAt: new Date().toISOString() } : a
       );
-      await writeVisibleData(dek, { ...visible, apps: nextApps });
+      await writeVisibleData({ ...visible, apps: nextApps });
       return { isPinned: nextPinned };
     }
 
-    if (!vaultUnlocked) {
-      throw new ApiError('Hidden Vault is locked.', 403);
-    }
-    const hidden = await readHiddenData(dek);
+    const vaultDek = requireVaultDek();
+    const hidden = await readHiddenData(vaultDek);
     const hidIdx = hidden.apps.findIndex((a) => a.id === id);
     if (hidIdx === -1) {
       throw new ApiError('Application not found.', 404);
@@ -875,71 +891,64 @@ export const api = {
     const nextHiddenApps = hidden.apps.map((a) =>
       a.id === id ? { ...a, isPinned: nextPinned, updatedAt: new Date().toISOString() } : a
     );
-    await writeHiddenData(dek, { apps: nextHiddenApps });
+    await writeHiddenData(vaultDek, { apps: nextHiddenApps });
     return { isPinned: nextPinned };
   },
 
   reorderApps: async (orderedIds: string[], scope: 'visible' | 'vault'): Promise<{ ok: boolean }> => {
-    const dek = requireDek();
     const now = new Date().toISOString();
     const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
 
     if (scope === 'vault') {
-      if (!vaultUnlocked) {
-        throw new ApiError('Hidden Vault is locked.', 403);
-      }
-      const hidden = await readHiddenData(dek);
+      const vaultDek = requireVaultDek();
+      const hidden = await readHiddenData(vaultDek);
       const nextApps = hidden.apps
         .map((a) =>
           orderMap.has(a.id) ? { ...a, sortOrder: orderMap.get(a.id)!, updatedAt: now } : a
         )
         .sort((a, b) => a.sortOrder - b.sortOrder);
-      await writeHiddenData(dek, { apps: nextApps });
+      await writeHiddenData(vaultDek, { apps: nextApps });
     } else {
-      const visible = await readVisibleData(dek);
+      const visible = await readVisibleData();
       const nextApps = visible.apps
         .map((a) =>
           orderMap.has(a.id) ? { ...a, sortOrder: orderMap.get(a.id)!, updatedAt: now } : a
         )
         .sort((a, b) => a.sortOrder - b.sortOrder);
-      await writeVisibleData(dek, { ...visible, apps: nextApps });
+      await writeVisibleData({ ...visible, apps: nextApps });
     }
 
     return { ok: true };
   },
 
   deleteApp: async (id: string): Promise<{ ok: boolean }> => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     if (visible.apps.some((a) => a.id === id)) {
-      await writeVisibleData(dek, {
+      await writeVisibleData({
         ...visible,
         apps: visible.apps.filter((a) => a.id !== id),
       });
       return { ok: true };
     }
 
-    if (!vaultUnlocked) {
-      throw new ApiError('Hidden Vault is locked.', 403);
-    }
-    const hidden = await readHiddenData(dek);
+    const vaultDek = requireVaultDek();
+    const hidden = await readHiddenData(vaultDek);
     if (!hidden.apps.some((a) => a.id === id)) {
       throw new ApiError('Application not found.', 404);
     }
-    await writeHiddenData(dek, {
+    await writeHiddenData(vaultDek, {
       apps: hidden.apps.filter((a) => a.id !== id),
     });
     return { ok: true };
   },
 
   createCategory: async (name: string): Promise<{ category: Category }> => {
-    const dek = requireDek();
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 40) {
       throw new ApiError('Category name must be between 1 and 40 characters.', 400);
     }
 
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     if (visible.categories.some((c) => c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
       throw new ApiError('A category with this name already exists.', 409);
     }
@@ -953,7 +962,7 @@ export const api = {
       createdAt: new Date().toISOString(),
     };
 
-    await writeVisibleData(dek, {
+    await writeVisibleData({
       ...visible,
       categories: [...visible.categories, category],
     });
@@ -961,13 +970,12 @@ export const api = {
   },
 
   updateCategory: async (id: string, name: string): Promise<{ categories: Category[] }> => {
-    const dek = requireDek();
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 40) {
       throw new ApiError('Category name must be between 1 and 40 characters.', 400);
     }
 
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     if (!visible.categories.some((c) => c.id === id)) {
       throw new ApiError('Category not found.', 404);
     }
@@ -982,7 +990,7 @@ export const api = {
     const nextCategories = visible.categories.map((c) =>
       c.id === id ? { ...c, name: trimmed } : c
     );
-    await writeVisibleData(dek, { ...visible, categories: nextCategories });
+    await writeVisibleData({ ...visible, categories: nextCategories });
     return { categories: nextCategories };
   },
 
@@ -993,38 +1001,39 @@ export const api = {
     apps: LauncherApp[];
     vaultApps?: LauncherApp[];
   }> => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     const now = new Date().toISOString();
 
     const nextCategories = visible.categories.filter((c) => c.id !== id);
     const nextVisibleApps = visible.apps.map((a) =>
       a.categoryId === id ? { ...a, categoryId: null, updatedAt: now } : a
     );
-    await writeVisibleData(dek, {
+    await writeVisibleData({
       ...visible,
       categories: nextCategories,
       apps: nextVisibleApps,
     });
 
-    const hidden = await readHiddenData(dek);
-    const nextHiddenApps = hidden.apps.map((a) =>
-      a.categoryId === id ? { ...a, categoryId: null, updatedAt: now } : a
-    );
-    await writeHiddenData(dek, { apps: nextHiddenApps });
+    let nextHiddenApps: LauncherApp[] | undefined;
+    if (activeVaultDek) {
+      const hidden = await readHiddenData(activeVaultDek);
+      nextHiddenApps = hidden.apps.map((a) =>
+        a.categoryId === id ? { ...a, categoryId: null, updatedAt: now } : a
+      );
+      await writeHiddenData(activeVaultDek, { apps: nextHiddenApps });
+    }
 
     return {
       categories: nextCategories,
       apps: nextVisibleApps,
-      vaultApps: vaultUnlocked ? nextHiddenApps : undefined,
+      vaultApps: nextHiddenApps,
     };
   },
 
   updateSettings: async (
     partial: Partial<LauncherSettings>
   ): Promise<{ settings: LauncherSettings }> => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
+    const visible = await readVisibleData();
     const next: LauncherSettings = { ...visible.settings };
 
     if (
@@ -1045,11 +1054,11 @@ export const api = {
       next.brandLogo = sanitizeBrandLogo(partial.brandLogo);
     }
 
-    await writeVisibleData(dek, { ...visible, settings: next });
+    await writeVisibleData({ ...visible, settings: next });
 
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
+    const sec = await idbGet<VaultSecurityRecord>(STORE_META, 'vault_security');
     if (sec) {
-      await idbPut<SecurityMetaRecord>(STORE_META, {
+      await idbPut<MetaRecord>(STORE_META, {
         ...sec,
         brandLogo: next.brandLogo,
         appearance: next.appearance,
@@ -1060,12 +1069,11 @@ export const api = {
   },
 
   getBackup: async () => {
-    const dek = requireDek();
-    const visible = await readVisibleData(dek);
-    const hiddenApps = vaultUnlocked ? (await readHiddenData(dek)).apps : [];
+    const visible = await readVisibleData();
+    const hiddenApps = activeVaultDek ? (await readHiddenData(activeVaultDek)).apps : [];
 
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       settings: visible.settings,
       categories: visible.categories,
@@ -1074,7 +1082,6 @@ export const api = {
   },
 
   restoreBackup: async (backupData: unknown): Promise<DashboardPayload> => {
-    const dek = requireDek();
     const payload = backupData as {
       categories?: Array<Record<string, unknown>>;
       apps?: Array<Record<string, unknown>>;
@@ -1085,9 +1092,10 @@ export const api = {
       throw new ApiError('Invalid backup file format.', 400);
     }
 
-    const sec = await idbGet<SecurityMetaRecord>(STORE_META, 'security');
-    const hasVaultKey = Boolean(sec?.vaultKeyphraseHash);
-    const visible = await readVisibleData(dek);
+    const vaultSec = await idbGet<VaultSecurityRecord>(STORE_META, 'vault_security');
+    const hasVaultKey = Boolean(vaultSec?.vaultPasswordHash);
+    const hasLegacyData = await checkHasLegacyData();
+    const visible = await readVisibleData();
     const now = new Date().toISOString();
 
     const catIdMap = new Map<string, string>();
@@ -1130,7 +1138,7 @@ export const api = {
 
       const mappedCatId =
         typeof raw.categoryId === 'string' ? catIdMap.get(raw.categoryId) || null : null;
-      const isHidden = Boolean(raw.isHidden && hasVaultKey);
+      const isHidden = Boolean(raw.isHidden);
 
       const app: LauncherApp = {
         id: crypto.randomUUID(),
@@ -1142,15 +1150,17 @@ export const api = {
         description:
           typeof raw.description === 'string' ? raw.description.trim().slice(0, 240) : '',
         isPinned: Boolean(raw.isPinned),
-        requirePassword: isHidden ? false : Boolean(raw.requirePassword),
-        isHidden,
+        requirePassword: false,
+        isHidden: isHidden && Boolean(activeVaultDek),
         sortOrder: typeof raw.sortOrder === 'number' ? Math.max(0, Math.round(raw.sortOrder)) : i,
         createdAt: now,
         updatedAt: now,
       };
 
       if (isHidden) {
-        nextHiddenApps.push(app);
+        if (activeVaultDek) {
+          nextHiddenApps.push(app);
+        }
       } else {
         nextVisibleApps.push(app);
       }
@@ -1184,16 +1194,18 @@ export const api = {
       }
     }
 
-    await writeVisibleData(dek, {
+    await writeVisibleData({
       apps: nextVisibleApps,
       categories: normalizedCats,
       settings: nextSettings,
     });
-    await writeHiddenData(dek, { apps: nextHiddenApps });
+    if (activeVaultDek) {
+      await writeHiddenData(activeVaultDek, { apps: nextHiddenApps });
+    }
 
-    if (sec) {
-      await idbPut<SecurityMetaRecord>(STORE_META, {
-        ...sec,
+    if (vaultSec) {
+      await idbPut<MetaRecord>(STORE_META, {
+        ...vaultSec,
         brandLogo: nextSettings.brandLogo,
         appearance: nextSettings.appearance,
       });
@@ -1204,6 +1216,11 @@ export const api = {
       categories: normalizedCats,
       settings: nextSettings,
       hasVaultKeyphrase: hasVaultKey,
+      hasLegacyData,
     };
   },
 };
+
+export function __notifyUnauthorizedForCompat() {
+  unauthorizedHandler?.();
+}
